@@ -127,7 +127,7 @@ public final class PdfManager {
         File tmp=null;
         try {
             tmp=File.createTempFile("kr-download-",".part",dest.getParentFile());
-            boolean ok=false, backup=false;
+            boolean ok=false;
             if(official!=null) try {
                 ok=transfer(official,tmp,5000,15000,-1,null,null);
             } catch(Exception ignored) {}
@@ -145,16 +145,10 @@ public final class PdfManager {
                 if(!"file".equals(meta.optString("type")) || size<1024 || size>MAX_PDF) return false;
                 String href=getJson(DISK_API+"/download"+query).getString("href");
                 ok=transfer(href,tmp,7000,30000,size,hash,algorithm);
-                backup=ok;
             }
             if(!ok) return false;
             if(isPdf(dest)) return true;
             java.nio.file.Files.move(tmp.toPath(),dest.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            if(backup) {
-                Context app=c.getApplicationContext();
-                new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
-                    Toast.makeText(app,"PDF загружен из резервного хранилища.",Toast.LENGTH_SHORT).show());
-            }
             return isPdf(dest);
         } catch(Exception e) {
             return false;
