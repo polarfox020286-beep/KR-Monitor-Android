@@ -150,10 +150,11 @@ public final class PdfManager {
             if(!ok) return false;
             if(isPdf(dest)) return true;
             java.nio.file.Files.move(tmp.toPath(),dest.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            if(backup) {
+            {
+                final String sourceMessage=backup?"Источник PDF: Яндекс.Диск (резерв)":"Источник PDF: официальный рубрикатор";
                 Context app=c.getApplicationContext();
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
-                    Toast.makeText(app,"PDF загружен из резервного хранилища.",Toast.LENGTH_SHORT).show());
+                    Toast.makeText(app,sourceMessage,Toast.LENGTH_LONG).show());
             }
             return isPdf(dest);
         } catch(Exception e) {
