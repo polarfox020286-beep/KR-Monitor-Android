@@ -81,7 +81,11 @@ public class MainActivity extends Activity {
         requestNotifyPermission();
         buildUi();
         reload();
-        if(b==null) runStartupSyncSilently();
+        if(b==null) {
+            new AlertDialog.Builder(this).setTitle("Диагностика PDF — тестовая версия")
+                .setSingleChoiceItems(new String[]{"Обычный режим", "Имитация отказа рубрикатора"},0,(d,which)->diagnosticFailure=which==1)
+                .setPositiveButton("Начать проверку",(d,w)->{}).setCancelable(false).show();
+        }
     }
 
     private int dp(int v){ return (int)(v*getResources().getDisplayMetrics().density+0.5f); }
@@ -2996,8 +3000,11 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
+    private boolean diagnosticFailure=false;
+
     private void downloadOrOpen(Recommendation r) {
         if(PdfManager.isPdf(PdfManager.file(this,r))) {
+            Toast.makeText(this,"Источник: локальный кеш. Выберите нескaчанную КР для проверки сети.",Toast.LENGTH_LONG).show();
             db.markViewed(r.baseId);
             recordUsefulActionForReview();
             PdfManager.open(this,r);
@@ -3009,7 +3016,7 @@ public class MainActivity extends Activity {
         progress.setCancelable(false);
         progress.show();
         executor.submit(() -> {
-            boolean ok=PdfManager.download(getApplicationContext(),r);
+            boolean ok=diagnosticFailure ? PdfManager.downloadFromSources(getApplicationContext(),r,"https://127.0.0.1:1/") : PdfManager.download(getApplicationContext(),r);
             runOnUiThread(() -> {
                 try { if(progress.isShowing()) progress.dismiss(); } catch(Exception ignored) {}
                 if(ok){
