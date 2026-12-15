@@ -148,7 +148,7 @@ public final class PdfManager {
             if(backup) {
                 Context app=c.getApplicationContext();
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
-                    Toast.makeText(app,"PDF из резервной копии. Актуальность в Минздраве не подтверждена.",Toast.LENGTH_LONG).show());
+                    Toast.makeText(app,"PDF загружен из резервного хранилища.",Toast.LENGTH_SHORT).show());
             }
             return isPdf(dest);
         } catch(Exception e) {
