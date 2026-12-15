@@ -1,0 +1,125 @@
+name: Pilot KR PDF backup
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kr-pdf-backup
+  cancel-in-progress: false
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install PDF validation tools
+        run: python -m pip install requests pypdf
+      - name: Test public read and mirror three recommendations
+        env:
+          YANDEX_DISK_TOKEN: ${{ secrets.YANDEX_DISK_TOKEN }}
+        run: |
+          python - <<'PY'
+          import hashlib, io, json, os, re, sys, time
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          import requests
+          from pypdf import PdfReader
+
+          BASE = "https://cloud-api.yandex.net/v1/disk"
+          PUBLIC = "https://disk.yandex.ru/d/JKY2MNQV9lE33Q"
+          OFFICIAL = "https://apicr.minzdrav.gov.ru/API.ashx"
+          token = os.environ.get("YANDEX_DISK_TOKEN", "").strip()
+          if not token:
+              sys.exit("Missing YANDEX_DISK_TOKEN")
+          auth = {"Authorization": "OAuth " + token}
+          def api(method, endpoint, params, private=False, allowed=(200,)):
+              with requests.request(method, BASE + endpoint, params=params,
+                                    headers=auth if private else {},
+                                    timeout=(15, 45), allow_redirects=False) as r:
+                  if r.status_code not in allowed:
+                      raise RuntimeError(f"{endpoint}: HTTP {r.status_code}")
+                  return r.status_code, r.json() if r.content else {}
+          def get_bytes(url, params=None, limit=100*1024*1024):
+              if urlsplit(url).scheme != "https":
+                  raise RuntimeError("Invalid download URL")
+              with requests.get(url, params=params, timeout=(15, 60), stream=True,
+                                headers={"User-Agent": "KR-Navigator-Backup/1.0"}) as r:
+                  if r.status_code != 200:
+                      raise RuntimeError(f"Download HTTP {r.status_code}")
+                  chunks = bytearray()
+                  for part in r.iter_content(65536):
+                      chunks.extend(part)
+                      if len(chunks) > limit:
+                          raise RuntimeError("Download exceeds size limit")
+                  return bytes(chunks)
+          def public_download(path, limit=100*1024*1024):
+              _, link = api("GET", "/public/resources/download",
+                            {"public_key": PUBLIC, "path": path})
+              return get_bytes(link["href"], limit=limit)
+          def validate_pdf(data):
+              if len(data) < 1024 or not data.startswith(b"%PDF-") or b"%%EOF" not in data[-4096:]:
+                  raise RuntimeError("Invalid or incomplete PDF")
+              reader = PdfReader(io.BytesIO(data), strict=False)
+              if reader.is_encrypted or len(reader.pages) < 1:
+                  raise RuntimeError("Unreadable PDF")
+          def upload(path, data):
+              _, link = api("GET", "/resources/upload",
+                            {"path": path, "overwrite": "false"}, private=True)
+              href = link["href"]
+              if urlsplit(href).scheme != "https":
+                  raise RuntimeError("Invalid upload URL")
+              with requests.put(href, data=data, timeout=(15, 90), allow_redirects=False) as r:
+                  if r.status_code not in (200, 201, 202, 204):
+                      raise RuntimeError(f"Upload HTTP {r.status_code}")
+          _, root = api("GET", "/public/resources", {"public_key": PUBLIC, "limit": 100})
+          items = root.get("_embedded", {}).get("items", [])
+          tests = [x["name"] for x in items if x.get("type") == "file"
+                   and x.get("name", "").startswith("kr-navigator-sync-test-")]
+          if not tests:
+              sys.exit("Public folder does not contain test files")
+          test = public_download("/" + tests[0], limit=4096)
+          if test != b"KR Navigator Sync: connection test\n":
+              sys.exit("Public test file content mismatch")
+          print("OK: public download without OAuth")
+          api("PUT", "/resources", {"path": "app:/pdf"}, private=True, allowed=(201,409))
+          _, folder = api("GET", "/resources", {"path": "app:/pdf"}, private=True)
+          if folder.get("type") != "dir":
+              sys.exit("Backup path is not a directory")
+          catalog = json.loads(Path("data/catalog.json").read_text(encoding="utf-8"))
+          ids = list(dict.fromkeys(str(x["id"]) for x in catalog if re.fullmatch(r"[0-9]+_[0-9]+", str(x.get("id","")))))
+          if len(ids) < 3:
+              sys.exit("Catalog missing valid IDs")
+          failures = 0
+          for cid in ids[:3]:
+              try:
+                  name = cid + ".pdf"
+                  local = get_bytes(OFFICIAL, {"op":"GetClinrecPdf","id":cid})
+                  validate_pdf(local)
+                  code, meta = api("GET", "/resources", {"path":"app:/pdf/"+name}, private=True, allowed=(200,404))
+                  if code == 404:
+                      upload("app:/pdf/"+name, local)
+                  elif meta.get("type") != "file":
+                      raise RuntimeError("Backup path is not a file")
+                  for attempt in range(3):
+                      try:
+                          remote = public_download("/pdf/"+name)
+                          validate_pdf(remote)
+                          if hashlib.sha256(local).digest() != hashlib.sha256(remote).digest():
+                              raise RuntimeError("Backup checksum mismatch")
+                          break
+                      except Exception:
+                          if attempt == 2:
+                              raise
+                          time.sleep(3)
+                  print(f"OK: {cid}, {len(local)} bytes, SHA-256 verified")
+              except Exception as e:
+                  failures += 1
+                  print(f"FAILED {cid}: {type(e).__name__}" + (f": {e}" if isinstance(e, RuntimeError) else ""))
+              time.sleep(2)
+          print(f"Pilot verified {3-failures}/3 PDFs")
+          if failures:
+              sys.exit(1)
+          PY
