@@ -1,7 +1,9 @@
 name: Sync KR PDF backup
 on:
-  schedule:
-    - cron: '23 */6 * * *'
+  workflow_run:
+    workflows: ['Refresh catalog metadata']
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       mode:
@@ -24,10 +26,14 @@ concurrency:
   cancel-in-progress: false
 jobs:
   sync:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -38,6 +44,6 @@ jobs:
       - name: Inventory or sync
         env:
           YANDEX_DISK_TOKEN: ${{ secrets.YANDEX_DISK_TOKEN }}
-          MODE: ${{ github.event_name == 'schedule' && (vars.KR_PDF_PUBLIC_SYNC == 'true' && 'sync' || 'inventory') || inputs.mode }}
-          BATCH: ${{ github.event_name == 'schedule' && '100' || inputs.batch }}
+          MODE: ${{ github.event_name == 'workflow_run' && (vars.KR_PDF_PUBLIC_SYNC == 'true' && 'sync' || 'inventory') || inputs.mode }}
+          BATCH: ${{ github.event_name == 'workflow_run' && '100' || inputs.batch }}
         run: python scripts/sync_kr_pdf_backup.py
