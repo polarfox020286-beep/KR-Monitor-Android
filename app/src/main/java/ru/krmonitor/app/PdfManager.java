@@ -35,38 +35,122 @@ public final class PdfManager {
         try(FileInputStream in=new FileInputStream(f)) { byte[] b=new byte[5]; return in.read(b)==5 && new String(b,"US-ASCII").equals("%PDF-"); }
         catch(Exception e) { return false; }
     }
-    public static boolean download(Context c,Recommendation r) {
-        File dest=file(c,r); if(isPdf(dest)) return true;
-        File tmp=new File(dest.getAbsolutePath()+".part"); if(tmp.exists()) tmp.delete();
-        String u="https://apicr.minzdrav.gov.ru/API.ashx?op=GetClinrecPdf&id="+Uri.encode(r.id);
-        HttpURLConnection conn=null;
+    private static final String BACKUP_FOLDER="https://disk.yandex.ru/d/JKY2MNQV9lE33Q";
+    private static final String DISK_API="https://cloud-api.yandex.net/v1/disk/public/resources";
+    private static final long MAX_PDF=100L*1024*1024;
+
+    private static HttpURLConnection connect(String address,int connectTimeout,int readTimeout,String accept) throws IOException {
+        URL url=new URL(address);
+        if(!"https".equalsIgnoreCase(url.getProtocol())) throw new IOException("HTTPS required");
+        HttpURLConnection conn=(HttpURLConnection)url.openConnection();
+        conn.setConnectTimeout(connectTimeout);
+        conn.setReadTimeout(readTimeout);
+        conn.setInstanceFollowRedirects(true);
+        conn.setUseCaches(false);
+        conn.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android) KR-Monitor");
+        conn.setRequestProperty("Accept",accept);
+        return conn;
+    }
+
+    private static String backupQuery(String id) {
+        return "?public_key="+Uri.encode(BACKUP_FOLDER)+"&path="+Uri.encode("/pdf/"+id+".pdf");
+    }
+
+    private static org.json.JSONObject getJson(String address) throws Exception {
+        HttpURLConnection conn=connect(address,5000,10000,"application/json");
         try {
-            conn=(HttpURLConnection)new URL(u).openConnection();
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(30000);
-            conn.setInstanceFollowRedirects(true);
-            conn.setUseCaches(false);
-            conn.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android) KR-Monitor/1.2");
-            conn.setRequestProperty("Accept","application/pdf,*/*");
+            if(conn.getResponseCode()!=200) throw new IOException("Backup HTTP "+conn.getResponseCode());
+            try(InputStream in=conn.getInputStream(); ByteArrayOutputStream out=new ByteArrayOutputStream()) {
+                byte[] b=new byte[4096]; int n;
+                while((n=in.read(b))!=-1) {
+                    if(out.size()+n>1024*1024) throw new IOException("Response too large");
+                    out.write(b,0,n);
+                }
+                return new org.json.JSONObject(out.toString("UTF-8"));
+            }
+        } finally { conn.disconnect(); }
+    }
+
+    private static boolean completePdf(File f) throws IOException {
+        if(!isPdf(f)) return false;
+        try(RandomAccessFile in=new RandomAccessFile(f,"r")) {
+            int length=(int)Math.min(4096,in.length());
+            byte[] tail=new byte[length];
+            in.seek(in.length()-length);
+            in.readFully(tail);
+            return new String(tail,java.nio.charset.StandardCharsets.US_ASCII).contains("%%EOF");
+        }
+    }
+
+    private static boolean transfer(String address,File tmp,int connectTimeout,int readTimeout,
+                                    long expectedSize,String expectedHash,String algorithm) throws Exception {
+        HttpURLConnection conn=connect(address,connectTimeout,readTimeout,"application/pdf,*/*");
+        try {
             if(conn.getResponseCode()!=200) return false;
+            long declared=conn.getContentLengthLong();
+            if(declared>MAX_PDF || (expectedSize>0 && declared>=0 && declared!=expectedSize)) return false;
+            java.security.MessageDigest digest=expectedHash==null?null:java.security.MessageDigest.getInstance(algorithm);
+            long count=0;
             try(InputStream in=conn.getInputStream(); FileOutputStream out=new FileOutputStream(tmp)) {
                 byte[] b=new byte[65536]; int n;
-                while((n=in.read(b))>0) out.write(b,0,n);
-            }
-            if(!isPdf(tmp)) { tmp.delete(); return false; }
-            if(dest.exists() && !dest.delete()) { tmp.delete(); return false; }
-            if(!tmp.renameTo(dest)) {
-                try(FileInputStream in=new FileInputStream(tmp); FileOutputStream out=new FileOutputStream(dest)) {
-                    byte[] b=new byte[65536]; int n; while((n=in.read(b))>0) out.write(b,0,n);
+                while((n=in.read(b))!=-1) {
+                    count+=n;
+                    if(count>MAX_PDF || (expectedSize>0 && count>expectedSize)) return false;
+                    out.write(b,0,n);
+                    if(digest!=null) digest.update(b,0,n);
                 }
-                tmp.delete();
+            }
+            if((declared>=0 && count!=declared) || (expectedSize>0 && count!=expectedSize)) return false;
+            if(digest!=null) {
+                StringBuilder hex=new StringBuilder();
+                for(byte b:digest.digest()) hex.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
+                if(!hex.toString().equalsIgnoreCase(expectedHash)) return false;
+            }
+            return completePdf(tmp);
+        } finally { conn.disconnect(); }
+    }
+
+    public static boolean download(Context c,Recommendation r) {
+        File dest=file(c,r);
+        if(isPdf(dest)) return true;
+        if(!r.id.matches("[0-9]+_[0-9]+")) return false;
+        File tmp=null;
+        try {
+            tmp=File.createTempFile("kr-download-",".part",dest.getParentFile());
+            boolean ok=false, backup=false;
+            try {
+                String u="https://apicr.minzdrav.gov.ru/API.ashx?op=GetClinrecPdf&id="+Uri.encode(r.id);
+                ok=transfer(u,tmp,5000,15000,-1,null,null);
+            } catch(Exception ignored) {}
+            if(!ok) {
+                String query=backupQuery(r.id);
+                org.json.JSONObject meta=getJson(DISK_API+query+"&fields="+Uri.encode("type,size,sha256,md5"));
+                long size=meta.optLong("size",-1);
+                String hash=meta.optString("sha256","");
+                String algorithm="SHA-256";
+                if(!hash.matches("[0-9a-fA-F]{64}")) {
+                    hash=meta.optString("md5","");
+                    algorithm="MD5";
+                    if(!hash.matches("[0-9a-fA-F]{32}")) return false;
+                }
+                if(!"file".equals(meta.optString("type")) || size<1024 || size>MAX_PDF) return false;
+                String href=getJson(DISK_API+"/download"+query).getString("href");
+                ok=transfer(href,tmp,7000,30000,size,hash,algorithm);
+                backup=ok;
+            }
+            if(!ok) return false;
+            if(isPdf(dest)) return true;
+            java.nio.file.Files.move(tmp.toPath(),dest.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            if(backup) {
+                Context app=c.getApplicationContext();
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                    Toast.makeText(app,"PDF из резервной копии. Актуальность в Минздраве не подтверждена.",Toast.LENGTH_LONG).show());
             }
             return isPdf(dest);
         } catch(Exception e) {
-            tmp.delete();
             return false;
         } finally {
-            if(conn!=null) conn.disconnect();
+            if(tmp!=null && tmp.exists()) tmp.delete();
         }
     }
     public static void open(Context c,Recommendation r) {
