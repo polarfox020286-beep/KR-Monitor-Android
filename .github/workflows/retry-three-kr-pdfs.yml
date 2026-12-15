@@ -1,0 +1,39 @@
+name: Retry three missing KR PDFs
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/retry-three-kr-pdfs.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kr-pdf-backup
+  cancel-in-progress: false
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install PDF validators
+        run: python -m pip install requests pypdf pypdfium2
+      - name: Retry only the three missing original PDF versions
+        env:
+          YANDEX_DISK_TOKEN: ${{ secrets.YANDEX_DISK_TOKEN }}
+          MODE: sync
+          BATCH: '3'
+          TARGET_IDS: '157_5,154_4,746_2'
+        run: python scripts/sync_kr_pdf_backup.py
+      - name: Verify entire backup inventory
+        if: always()
+        env:
+          YANDEX_DISK_TOKEN: ${{ secrets.YANDEX_DISK_TOKEN }}
+          MODE: inventory
+          BATCH: '3'
+        run: python scripts/sync_kr_pdf_backup.py
