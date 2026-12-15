@@ -53,7 +53,7 @@ jobs:
             adb shell am instrument -w -r -e class ru.krmonitor.app.YandexPdfFallbackTest ru.krmonitor.app.test/androidx.test.runner.AndroidJUnitRunner | tee fallback-test.log
             grep -F 'OK (6 tests)' fallback-test.log
             adb shell am instrument -w -r -e class ru.krmonitor.app.NavigationSmokeTest ru.krmonitor.app.test/androidx.test.runner.AndroidJUnitRunner | tee navigation-test.log
-            grep -E 'OK \\([1-9][0-9]* tests?\\)' navigation-test.log
+            grep -F 'OK (1 test)' navigation-test.log
       - uses: actions/upload-artifact@v4
         if: success()
         with:
