@@ -5,6 +5,9 @@ on:
   # secrets are configured in the repository. Routine pushes use the
   # unsigned export workflow plus local release signing.
   workflow_dispatch:
+  push:
+    branches: [pdf-diagnostics]
+    paths: ['.github/workflows/build-apk.yml']
 
 jobs:
   build:
@@ -55,7 +58,7 @@ jobs:
       - name: Build signed release APK
         env:
           KR_VERSION_CODE: '2059'
-          KR_VERSION_NAME: '1.2.2'
+          KR_VERSION_NAME: '1.2.2-diagnostics'
           KR_KEYSTORE_FILE: ${{ runner.temp }}/kr-navigator-release.jks
           KR_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KR_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -70,5 +73,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: KR-Navigator-APK
+          name: KR-Navigator-DIAGNOSTICS-APK
           path: app/build/outputs/apk/release/app-release.apk
