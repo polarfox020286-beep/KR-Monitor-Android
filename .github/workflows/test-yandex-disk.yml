@@ -1,0 +1,49 @@
+name: Test Yandex Disk
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check token and upload a small test file
+        env:
+          YANDEX_DISK_TOKEN: ${{ secrets.YANDEX_DISK_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          from urllib.request import Request, urlopen
+          from urllib.parse import urlencode, urlsplit
+          from urllib.error import HTTPError, URLError
+          token = os.environ.get("YANDEX_DISK_TOKEN", "").strip()
+          if not token:
+              sys.exit("YANDEX_DISK_TOKEN is missing")
+          base = "https://cloud-api.yandex.net/v1/disk"
+          def api(endpoint, params=None):
+              url = base + endpoint
+              if params:
+                  url += "?" + urlencode(params)
+              try:
+                  with urlopen(Request(url, headers={"Authorization": "OAuth " + token}), timeout=30) as r:
+                      return json.load(r)
+              except HTTPError as e:
+                  sys.exit(f"Yandex API {endpoint}: HTTP {e.code}")
+              except (URLError, TimeoutError, ValueError):
+                  sys.exit(f"Yandex API {endpoint}: connection or response error")
+          api("/resources", {"path": "app:/", "fields": "type"})
+          print("OK: application folder accessible")
+          path = "app:/kr-navigator-sync-test-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"] + ".txt"
+          link = api("/resources/upload", {"path": path, "overwrite": "false"}).get("href", "")
+          if urlsplit(link).scheme != "https":
+              sys.exit("Invalid upload URL")
+          try:
+              with urlopen(Request(link, data=b"KR Navigator Sync: connection test\n", method="PUT"), timeout=60) as response:
+                  print(f"OK: upload HTTP {response.status}")
+          except HTTPError as e:
+              sys.exit(f"Upload failed: HTTP {e.code}")
+          except (URLError, TimeoutError, ValueError):
+              sys.exit("Upload connection error")
+          print("Yandex Disk connection test passed")
+          PY
