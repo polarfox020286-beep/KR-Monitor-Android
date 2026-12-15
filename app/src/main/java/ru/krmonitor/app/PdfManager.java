@@ -111,6 +111,10 @@ public final class PdfManager {
     }
 
     public static boolean download(Context c,Recommendation r) {
+        return downloadFromSources(c,r,true);
+    }
+
+    static boolean downloadFromSources(Context c,Recommendation r,boolean tryOfficial) {
         File dest=file(c,r);
         if(isPdf(dest)) return true;
         if(!r.id.matches("[0-9]+_[0-9]+")) return false;
@@ -118,7 +122,7 @@ public final class PdfManager {
         try {
             tmp=File.createTempFile("kr-download-",".part",dest.getParentFile());
             boolean ok=false, backup=false;
-            try {
+            if(tryOfficial) try {
                 String u="https://apicr.minzdrav.gov.ru/API.ashx?op=GetClinrecPdf&id="+Uri.encode(r.id);
                 ok=transfer(u,tmp,5000,15000,-1,null,null);
             } catch(Exception ignored) {}
