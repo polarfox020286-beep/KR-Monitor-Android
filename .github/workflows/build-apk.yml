@@ -1,10 +1,10 @@
 name: Build APK
 
 on:
-  # Signed GitHub release builds are manual until persistent signing
-  # secrets are configured in the repository. Routine pushes use the
-  # unsigned export workflow plus local release signing.
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build-apk.yml']
 
 jobs:
   build:
@@ -54,7 +54,7 @@ jobs:
 
       - name: Build signed release APK
         env:
-          KR_VERSION_CODE: '2059'
+          KR_VERSION_CODE: '2060'
           KR_VERSION_NAME: '1.2.2'
           KR_KEYSTORE_FILE: ${{ runner.temp }}/kr-navigator-release.jks
           KR_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
