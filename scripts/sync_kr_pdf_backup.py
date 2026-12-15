@@ -80,7 +80,25 @@ def download(cid):
     if len(data) < 1024 or not data.startswith(b"%PDF-") or b"%%EOF" not in data[-4096:]:
         raise RuntimeError("Invalid or incomplete PDF")
     reader = PdfReader(io.BytesIO(data), strict=False)
-    if reader.is_encrypted or len(reader.pages) < 1:
+    if reader.is_encrypted:
+        # Some official PDFs restrict editing but permit reading without a password.
+        # Verify every page using an independent renderer; preserve original bytes.
+        import pypdfium2 as pdfium
+        try:
+            with pdfium.PdfDocument(data, password="") as doc:
+                if len(doc) < 1:
+                    raise RuntimeError("PDF has no pages")
+                for index in range(len(doc)):
+                    page = doc[index]
+                    try:
+                        bitmap = page.render(scale=0.5)
+                        bitmap.close()
+                    finally:
+                        page.close()
+                print(f"Protected PDF {cid}: {len(doc)} pages rendered without a password", flush=True)
+        except Exception as exc:
+            raise RuntimeError("Protected PDF cannot be rendered without a password") from exc
+    elif len(reader.pages) < 1:
         raise RuntimeError("Unreadable PDF")
     return data
 
@@ -115,6 +133,13 @@ def main():
     if MODE == "inventory":
         print("Inventory only; no files uploaded or deleted", flush=True)
         return
+    targets = os.environ.get("TARGET_IDS", "").strip()
+    if targets:
+        target_ids = set(targets.split(","))
+        if not target_ids.issubset(set(ids)):
+            sys.exit("Requested target not in current catalog")
+        missing = [cid for cid in missing if cid in target_ids]
+        print(f"Targeted retry: {len(missing)} missing requested versions", flush=True)
     successful = 0
     failed = []
     consecutive = 0
