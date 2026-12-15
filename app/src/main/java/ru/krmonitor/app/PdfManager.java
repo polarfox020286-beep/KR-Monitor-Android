@@ -115,6 +115,12 @@ public final class PdfManager {
     }
 
     static boolean downloadFromSources(Context c,Recommendation r,boolean tryOfficial) {
+        String official=tryOfficial?"https://apicr.minzdrav.gov.ru/API.ashx?op=GetClinrecPdf&id="+Uri.encode(r.id):null;
+        return downloadFromSources(c,r,official);
+    }
+
+    // Package-private seam for exercising the actual failed-primary path in tests.
+    static boolean downloadFromSources(Context c,Recommendation r,String official) {
         File dest=file(c,r);
         if(isPdf(dest)) return true;
         if(!r.id.matches("[0-9]+_[0-9]+")) return false;
@@ -122,9 +128,8 @@ public final class PdfManager {
         try {
             tmp=File.createTempFile("kr-download-",".part",dest.getParentFile());
             boolean ok=false, backup=false;
-            if(tryOfficial) try {
-                String u="https://apicr.minzdrav.gov.ru/API.ashx?op=GetClinrecPdf&id="+Uri.encode(r.id);
-                ok=transfer(u,tmp,5000,15000,-1,null,null);
+            if(official!=null) try {
+                ok=transfer(official,tmp,5000,15000,-1,null,null);
             } catch(Exception ignored) {}
             if(!ok) {
                 String query=backupQuery(r.id);
