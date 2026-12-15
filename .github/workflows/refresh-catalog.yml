@@ -3,7 +3,7 @@ name: Refresh catalog metadata
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17 3 * * *'
+    - cron: '17 * * * *'
   push:
     paths:
       - '.github/workflows/refresh-catalog.yml'
@@ -11,6 +11,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: kr-catalog-refresh
+  cancel-in-progress: false
 
 jobs:
   refresh:
