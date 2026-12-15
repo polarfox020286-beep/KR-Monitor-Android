@@ -21,7 +21,7 @@ MODE = os.environ.get("MODE", "inventory")
 BATCH = int(os.environ.get("BATCH", "50"))
 if not TOKEN:
     sys.exit("Missing YANDEX_DISK_TOKEN")
-if MODE not in ("inventory", "sync") or not 1 <= BATCH <= 100:
+if MODE not in ("inventory", "sync") or not 1 <= BATCH <= 1000:
     sys.exit("Invalid mode or batch size")
 AUTH = {"Authorization": "OAuth " + TOKEN}
 
