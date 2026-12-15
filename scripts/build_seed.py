@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import re
+import time
 from pathlib import Path
 import requests
 
@@ -51,18 +52,26 @@ def request_page(page: int):
         "useANDoperator": True,
         "columns": [],
     }
-    r = requests.post(
-        URL,
-        json=body,
-        timeout=60,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Linux; Android) KR-Monitor-Build/1.3",
-            "Referer": "https://cr.minzdrav.gov.ru/clin-rec",
-            "Origin": "https://cr.minzdrav.gov.ru",
-            "Accept": "application/json, text/plain, */*",
-        },
-    )
-    r.raise_for_status()
+    for attempt in range(3):
+        try:
+            r = requests.post(
+                URL,
+                json=body,
+                timeout=(15, 120),
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Linux; Android) KR-Monitor-Build/1.3",
+                    "Referer": "https://cr.minzdrav.gov.ru/clin-rec",
+                    "Origin": "https://cr.minzdrav.gov.ru",
+                    "Accept": "application/json, text/plain, */*",
+                },
+            )
+            r.raise_for_status()
+            break
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt == 2:
+                raise
+            print(f"Registry connection failed; retry {attempt + 1}/2", flush=True)
+            time.sleep(10 * (attempt + 1))
     obj = r.json()
     data = obj.get("Data") or obj.get("data") or []
     total = obj.get("TotalRecords", obj.get("totalRecords", len(data)))
