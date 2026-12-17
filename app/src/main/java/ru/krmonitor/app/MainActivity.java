@@ -1064,6 +1064,7 @@ public class MainActivity extends Activity {
         row.setClickable(true);
         row.setFocusable(true);
         row.setOnClickListener(click);
+        row.setContentDescription(label.startsWith("★ ")?label.substring(2):label);
 
         TextView name=text(label,low?11:(expandedTwoPaneUi()?13:12),selected?BLUE_DARK:TEXT,selected);
         name.setMaxLines(2);
@@ -1964,7 +1965,7 @@ public class MainActivity extends Activity {
 
                 TextView remove=text("Удалить",compactChromeUi()?9:10,Color.rgb(178,52,52),true);
                 remove.setGravity(Gravity.CENTER);
-                remove.setPadding(dp(7),dp(7),dp(7),dp(7));
+                remove.setPadding(dp(7),dp(5),dp(7),dp(5));
                 remove.setBackground(rounded(CARD,LINE,11));
                 remove.setClickable(true);
                 remove.setFocusable(false);
@@ -2199,11 +2200,11 @@ public class MainActivity extends Activity {
         outer.addView(head);
 
         TextView caption=text(
-                "Журнал просмотренных клинических рекомендаций. Очистка истории не удаляет скачанные PDF.",
+                (veryLargeFontUi()||lowHeightUi())?"Очистка истории сохраняет PDF.":"Журнал просмотренных клинических рекомендаций. Очистка истории не удаляет скачанные PDF.",
                 compactChromeUi()?10:12,MUTED,false
         );
         caption.setLineSpacing(dp(2),1.05f);
-        caption.setPadding(dp(2),0,dp(2),dp(7));
+        caption.setPadding(dp(2),0,dp(2),dp(veryLargeFontUi()||lowHeightUi()?2:7));
         outer.addView(caption);
 
         if(history.isEmpty()) {

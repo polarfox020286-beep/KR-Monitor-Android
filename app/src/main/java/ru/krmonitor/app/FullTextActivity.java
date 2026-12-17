@@ -137,6 +137,7 @@ public final class FullTextActivity extends Activity {
     private boolean alive(){return !isFinishing()&&!isDestroyed();}
     private void showIndex(){
         String body=currentCoverage!=null?currentCoverage.details():"Индекс скачан. Данные об охвате загружаются.";
+        body+="\n\nУстановленная копия: "+FullTextIndex.installedVersion(this);
         if(!indexWarning.isEmpty())body+="\n\n"+indexWarning;
         new AlertDialog.Builder(this).setTitle("Поисковый индекс").setMessage(body).setPositiveButton("Обновить",(d,w)->refresh(true)).setNegativeButton("Закрыть",null).show();
     }
@@ -152,14 +153,15 @@ public final class FullTextActivity extends Activity {
         if(busy)return;busy=true;indexButton.setEnabled(false);indexStatus.setText(FullTextIndex.available(this)?"Проверка обновления индекса…":"Загрузка индекса…");
         FullTextIndex.WORK.execute(()->{
             String warning="";boolean changed=false;
-            try{changed=FullTextIndex.refresh(getApplicationContext(),force);}catch(Exception e){warning="Не удалось обновить индекс. Если интернет недоступен, используется прежняя копия.";}
+            try{changed=FullTextIndex.refresh(getApplicationContext(),force,status->runOnUiThread(()->{if(alive()&&busy)indexStatus.setText(status);}));}catch(Exception e){warning=FullTextIndex.reason(e)+(FullTextIndex.available(this)?" Используется прежняя копия.":"");}
             final String w=warning;final boolean updated=changed;
             runOnUiThread(()->{
                 if(!alive())return;busy=false;indexWarning=w;indexButton.setEnabled(true);
                 boolean ready=FullTextIndex.available(this);submit.setEnabled(ready);submit.setAlpha(ready?1f:0.5f);indexButton.setText(ready?"Индекс":"Загрузить индекс");
                 setCoverage(null);
-                if(ready){if(query.length()>0&&(updated||force||groups.isEmpty()))search();else coverage();}
-                else {indexStatus.setText("Не удалось загрузить индекс. Повторите позже.");indexStatus.setTextColor(WARN);}
+                if(force)Toast.makeText(this,!w.isEmpty()?w:updated?"Индекс обновлён.":"Индекс актуален.",Toast.LENGTH_LONG).show();
+                if(ready){if(updated)currentCoverage=null;if(query.length()>0&&(updated||force||groups.isEmpty()))search();else coverage();}
+                else {indexStatus.setText(w.isEmpty()?"Не удалось загрузить индекс. Повторите позже.":w+" Повторите загрузку.");indexStatus.setTextColor(WARN);}
             });
         });
     }
