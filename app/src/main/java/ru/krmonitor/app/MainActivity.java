@@ -81,7 +81,7 @@ public class MainActivity extends Activity {
         requestNotifyPermission();
         buildUi();
         reload();
-        if(b==null) runStartupSyncSilently();
+        if(b==null) { runStartupSyncSilently(); FullTextIndex.refreshIfInstalled(this); }
     }
 
     private int dp(int v){ return (int)(v*getResources().getDisplayMetrics().density+0.5f); }
@@ -516,6 +516,14 @@ public class MainActivity extends Activity {
         return value*getResources().getDisplayMetrics().density;
     }
 
+    private void addFullTextButton(LinearLayout parent) {
+        TextView action=text("Поиск по текстам всех КР",compactChromeUi()?11:13,BLUE,true);
+        action.setGravity(Gravity.CENTER); action.setPadding(dp(6),dp(7),dp(6),dp(7));
+        action.setBackground(rounded(BLUE_SOFT,Color.TRANSPARENT,11));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2); lp.topMargin=dp(3);
+        parent.addView(action,lp); action.setOnClickListener(v -> startActivity(new Intent(this,FullTextActivity.class).putExtra("query",search.getText().toString())));
+    }
+
     private void buildUi() {
         if(useTwoPaneUi()) {
             buildAdaptiveTwoPaneUi();
@@ -673,6 +681,7 @@ public class MainActivity extends Activity {
         search.setBackground(rounded(CARD,Color.rgb(215,224,237),15));
         search.setMinHeight(dp(responsive(46,48,52)));
         root.addView(search,new LinearLayout.LayoutParams(-1,-2));
+        addFullTextButton(root);
         fitSearchField(search,responsive(14,15,16),10f);
 
         contentHost=new FrameLayout(this);
@@ -837,6 +846,7 @@ public class MainActivity extends Activity {
         search.setBackground(rounded(CARD,LINE,13));
         search.setMinHeight(dp(low?36:42));
         right.addView(search,new LinearLayout.LayoutParams(-1,-2));
+        addFullTextButton(right);
         fitSearchField(search,low?12f:(expanded?14f:13f),9.5f);
 
         contentHost=new FrameLayout(this);
@@ -949,6 +959,7 @@ public class MainActivity extends Activity {
         search.setBackground(rounded(CARD,LINE,12));
         search.setMinHeight(dp(36));
         root.addView(search,new LinearLayout.LayoutParams(-1,-2));
+        addFullTextButton(root);
         fitSearchField(search,12f,9f);
 
         contentHost=new FrameLayout(this);
@@ -2579,7 +2590,7 @@ public class MainActivity extends Activity {
                 menu.setGravity(Gravity.CENTER);
                 menu.setClickable(true);
                 menu.setFocusable(false);
-                menu.setContentDescription("Настроить профиль КР");
+                menu.setContentDescription("Действия с КР");
                 menu.setOnClickListener(v -> showRecommendationOptions(r));
                 row.addView(menu,new LinearLayout.LayoutParams(dp(38),dp(48)));
                 wrap.addView(row,new LinearLayout.LayoutParams(-1,-2));
@@ -2635,7 +2646,7 @@ public class MainActivity extends Activity {
         badge.setBackground(rounded(BLUE_SOFT,Color.TRANSPARENT,12));
         body.addView(badge,new LinearLayout.LayoutParams(-2,-2));
 
-        TextView title=text("Настроить профиль КР",dense?16:responsive(18,20,21),TEXT,true);
+        TextView title=text("Действия с КР",dense?16:responsive(18,20,21),TEXT,true);
         title.setPadding(0,dp(dense?7:12),0,dp(dense?3:5));
         body.addView(title);
 
@@ -2659,6 +2670,10 @@ public class MainActivity extends Activity {
         original.setPadding(0,0,0,dp(dense?7:12));
         body.addView(original);
 
+        TextView share=dialogAction("Поделиться КР",true);
+        body.addView(share,new LinearLayout.LayoutParams(-1,-2));
+        ((LinearLayout.LayoutParams)share.getLayoutParams()).bottomMargin=dp(8);
+        share.setOnClickListener(v -> {dialog.dismiss(); ShareRecommendation.show(this,r);});
         TextView move=dialogAction("Переместить в другой профиль",true);
         body.addView(move,new LinearLayout.LayoutParams(-1,-2));
         ((LinearLayout.LayoutParams)move.getLayoutParams()).setMargins(0,0,0,dp(dense?5:8));

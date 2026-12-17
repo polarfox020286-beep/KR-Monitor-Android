@@ -155,7 +155,8 @@ public class PdfViewerActivity extends Activity {
 
             int saved=getSharedPreferences("pdf_reader",MODE_PRIVATE)
                     .getInt(pageKey(),0);
-            currentPage=Math.max(0,Math.min(saved,pageCount-1));
+            int initial=state==null?intent.getIntExtra("initial_page",-1):-1;
+            currentPage=Math.max(0,Math.min(initial>=0?initial:saved,pageCount-1));
             updatePageControls();
             renderPage(currentPage);
         } catch(Exception e) {
@@ -838,7 +839,9 @@ public class PdfViewerActivity extends Activity {
         menu.getMenu().add("Перейти к странице");
         menu.getMenu().add("На первую страницу");
         menu.getMenu().add("Открыть другим приложением");
+        menu.getMenu().add("Поделиться КР");
         menu.setOnMenuItemClickListener(item -> {
+            if("Поделиться КР".contentEquals(item.getTitle())) { ShareRecommendation.show(this,recommendation); return true; }
             String label=item.getTitle().toString();
             if(label.startsWith("Перейти к")) {
                 showPagePicker();

@@ -26,6 +26,8 @@
             android:name=".MainActivity"
             android:exported="true"/>
 
+        <activity android:name=".FullTextActivity" android:exported="false"/>
+
         <activity
             android:name=".PdfViewerActivity"
             android:exported="false"/>

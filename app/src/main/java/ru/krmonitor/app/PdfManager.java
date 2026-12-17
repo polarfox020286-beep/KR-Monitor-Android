@@ -35,11 +35,11 @@ public final class PdfManager {
         try(FileInputStream in=new FileInputStream(f)) { byte[] b=new byte[5]; return in.read(b)==5 && new String(b,"US-ASCII").equals("%PDF-"); }
         catch(Exception e) { return false; }
     }
-    private static final String BACKUP_FOLDER="https://disk.yandex.ru/d/JKY2MNQV9lE33Q";
-    private static final String DISK_API="https://cloud-api.yandex.net/v1/disk/public/resources";
+    static final String BACKUP_FOLDER="https://disk.yandex.ru/d/JKY2MNQV9lE33Q";
+    static final String DISK_API="https://cloud-api.yandex.net/v1/disk/public/resources";
     private static final long MAX_PDF=100L*1024*1024;
 
-    private static HttpURLConnection connect(String address,int connectTimeout,int readTimeout,String accept) throws IOException {
+    static HttpURLConnection connect(String address,int connectTimeout,int readTimeout,String accept) throws IOException {
         URL url=new URL(address);
         if(!"https".equalsIgnoreCase(url.getProtocol())) throw new IOException("HTTPS required");
         HttpURLConnection conn=(HttpURLConnection)url.openConnection();
@@ -56,7 +56,7 @@ public final class PdfManager {
         return "?public_key="+Uri.encode(BACKUP_FOLDER)+"&path="+Uri.encode("/pdf/"+id+".pdf");
     }
 
-    private static org.json.JSONObject getJson(String address) throws Exception {
+    static org.json.JSONObject getJson(String address) throws Exception {
         HttpURLConnection conn=connect(address,5000,10000,"application/json");
         try {
             if(conn.getResponseCode()!=200) throw new IOException("Backup HTTP "+conn.getResponseCode());
@@ -156,7 +156,8 @@ public final class PdfManager {
             if(tmp!=null && tmp.exists()) tmp.delete();
         }
     }
-    public static void open(Context c,Recommendation r) {
+    public static void open(Context c,Recommendation r) { open(c,r,-1); }
+    public static void open(Context c,Recommendation r,int page) {
         File f=file(c,r);
         if(!isPdf(f)) {
             Toast.makeText(c,"PDF ещё не скачан",Toast.LENGTH_SHORT).show();
@@ -167,7 +168,8 @@ public final class PdfManager {
                 .putExtra("base_id",r.baseId)
                 .putExtra("rec_id",r.id)
                 .putExtra("title",r.title)
-                .putExtra("filename",r.filename);
+                .putExtra("filename",r.filename)
+                .putExtra("initial_page",page);
         if(!(c instanceof android.app.Activity)) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
 
         try {
