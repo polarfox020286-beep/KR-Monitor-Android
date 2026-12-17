@@ -19,6 +19,7 @@ public class FullTextUiTest {
     @Test public void coverageDialogShowsOnlyEssentialInformation(){
         FullTextActivity.Coverage coverage=new FullTextActivity.Coverage(795,795,27,23,33,true,java.util.Collections.emptyList());
         String text=coverage.details();
+        assertEquals("Поиск: 795 из 795 КР",coverage.summary());
         assertTrue(text.contains("795 из 795"));
         assertTrue(text.contains("с интернетом и без него"));
         assertTrue(text.contains("по текстам всех КР"));

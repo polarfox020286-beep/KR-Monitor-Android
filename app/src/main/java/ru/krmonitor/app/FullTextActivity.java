@@ -52,7 +52,7 @@ public final class FullTextActivity extends Activity {
             this.enhanced=enhanced;this.missing=missing;
         }
         boolean hasGaps(){return count<total||partial>0;}
-        String summary(){return "Поиск: "+count+" из "+total+" КР"+(count<total?" · не все КР":partial>0?" · есть ограничения":" · офлайн");}
+        String summary(){return "Поиск: "+count+" из "+total+" КР";}
         String details(){
             StringBuilder message=new StringBuilder("Доступно для поиска: "+count+" из "+total+" КР.\n\n");
             message.append("Поисковый индекс необходим для поиска слов и фраз по текстам всех КР. После загрузки поиск работает с интернетом и без него. PDF для просмотра без интернета скачиваются отдельно.");
@@ -96,7 +96,11 @@ public final class FullTextActivity extends Activity {
             root.setOnApplyWindowInsetsListener((v,i)->{android.graphics.Insets a=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(a.left+dp(12),a.top+dp(8),a.right+dp(12),a.bottom+dp(5));return i;});
         }
         LinearLayout header=row();
-        Button back=button("‹",false);back.setTextSize(24);back.setContentDescription("Назад");back.setOnClickListener(v->finish());header.addView(back,new LinearLayout.LayoutParams(dp(44),dp(44)));
+        ImageButton back=new ImageButton(this);
+        back.setImageResource(R.drawable.ic_fulltext_back);back.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        back.setPadding(dp(10),dp(10),dp(10),dp(10));
+        ripple(back,SOFT,0,12);back.setContentDescription("Назад");back.setOnClickListener(v->finish());
+        header.addView(back,new LinearLayout.LayoutParams(dp(44),dp(44)));
         TextView title=label("Поиск по текстам КР",20,DARK,true);
         LinearLayout.LayoutParams titleLp=new LinearLayout.LayoutParams(0,-2,1);titleLp.leftMargin=dp(12);header.addView(title,titleLp);root.addView(header);
         LinearLayout controls=row();
@@ -183,8 +187,8 @@ public final class FullTextActivity extends Activity {
         if(!FullTextIndex.available(this)){indexStatus.setText("Индекс недоступен. Нажмите «Загрузить индекс».");indexStatus.setTextColor(WARN);return;}
         if(busy){indexStatus.setText("Проверка обновления индекса…");indexStatus.setTextColor(MUTED);return;}
         String info=currentCoverage==null?"Индекс доступен":currentCoverage.summary();
-        if(!indexWarning.isEmpty())info+=" · офлайн";
-        indexStatus.setText(info+"  ›");indexStatus.setTextColor((currentCoverage!=null&&currentCoverage.hasGaps())||!indexWarning.isEmpty()?WARN:MUTED);
+        indexStatus.setText(info);
+        indexStatus.setTextColor(currentCoverage!=null&&currentCoverage.count<currentCoverage.total?WARN:MUTED);
     }
     private void refresh(boolean force){
         if(busy)return;busy=true;indexButton.setEnabled(false);indexStatus.setText(FullTextIndex.available(this)?"Проверка обновления индекса…":"Загрузка индекса…");
