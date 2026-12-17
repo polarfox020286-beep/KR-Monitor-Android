@@ -118,8 +118,8 @@ public final class FullTextActivity extends Activity {
         list=new ListView(this);list.setDivider(null);list.setDividerHeight(0);list.setPadding(0,dp(2),0,dp(4));list.setClipToPadding(false);list.setAdapter(new GroupAdapter());root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         setContentView(root);root.requestApplyInsets();root.setFocusableInTouchMode(true);root.requestFocus();
         submit.setOnClickListener(v->search());query.setOnEditorActionListener((v,a,e)->{search();return true;});
-        indexButton.setOnClickListener(v->{if(FullTextIndex.available(this))showIndex();else refresh(true);});
-        indexStatus.setOnClickListener(v->{if(FullTextIndex.available(this))showIndex();});
+        indexButton.setOnClickListener(v->{if(FullTextIndex.available(this))showIndex();else confirmDownload(false);});
+        indexStatus.setOnClickListener(v->{if(busy)return;if(FullTextIndex.available(this))showIndex();else confirmDownload(false);});
         filterButton.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Медицинский профиль")
             .setSingleChoiceItems(filters.toArray(new String[0]),profileIndex,(d,which)->{
                 profileIndex=which;filterButton.setText(filters.get(which)+" ▾");filterButton.setContentDescription("Профиль: "+filters.get(which));d.dismiss();if(FullTextIndex.available(this)&&query.length()>0)search();
@@ -128,7 +128,7 @@ public final class FullTextActivity extends Activity {
         list.setOnItemLongClickListener((parent,v,pos,id)->{if(pos<groups.size())ShareRecommendation.show(this,groups.get(pos).rec);return true;});
         boolean ready=FullTextIndex.available(this);submit.setEnabled(ready);submit.setAlpha(ready?1f:0.5f);
         if(ready){indexStatus.setText("Проверка индекса…");if(query.length()>0)search();else coverage();refresh(false);}
-        else {indexStatus.setText("Для поиска по текстам загрузите индекс один раз (около 125 МБ).");indexButton.setText("Загрузить индекс");}
+        else {indexStatus.setText("Загрузите индекс для поиска по текстам всех КР, в том числе без интернета (около 126 МБ).");indexButton.setText("Загрузить индекс");}
     }
     @Override protected void onSaveInstanceState(Bundle b){
         super.onSaveInstanceState(b);b.putString("q",query.getText().toString());b.putInt("profile",profileIndex);
@@ -139,7 +139,38 @@ public final class FullTextActivity extends Activity {
         String body=currentCoverage!=null?currentCoverage.details():"Индекс скачан. Данные об охвате загружаются.";
         body+="\n\nУстановленная копия: "+FullTextIndex.installedVersion(this);
         if(!indexWarning.isEmpty())body+="\n\n"+indexWarning;
-        new AlertDialog.Builder(this).setTitle("Поисковый индекс").setMessage(body).setPositiveButton("Обновить",(d,w)->refresh(true)).setNegativeButton("Закрыть",null).show();
+        new AlertDialog.Builder(this).setTitle("Поисковый индекс").setMessage(body).setPositiveButton("Обновить",(d,w)->confirmDownload(true)).setNegativeButton("Закрыть",null).show();
+    }
+    private AlertDialog downloadDialog;
+    static String downloadExplanation(boolean update,String size){
+        return (update?"Обновление поискового индекса.":"Индекс нужен для поиска слов и фраз по текстам всех клинических рекомендаций.")
+            +"\n\nРазмер загрузки: "+size+"."
+            +"\n\nПосле загрузки поиск работает без интернета. Сами PDF для просмотра без интернета нужно скачивать отдельно."
+            +"\n\nПри распаковке потребуется дополнительное место на устройстве. Рекомендуем использовать Wi-Fi.";
+    }
+    private void confirmDownload(boolean update){
+        if(busy||!alive()||(downloadDialog!=null&&downloadDialog.isShowing()))return;
+        // Only a small metadata request is made prior to the user's confirmation.
+        AlertDialog dialog=new AlertDialog.Builder(this)
+            .setTitle(update?"Обновить поисковый индекс?":"Загрузить поисковый индекс?")
+            .setMessage(downloadExplanation(update,"уточняется (ориентировочно 126 МБ)"))
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton(update?"Обновить":"Загрузить",(d,w)->refresh(true)).create();
+        downloadDialog=dialog;
+        dialog.setOnDismissListener(d->{if(downloadDialog==dialog)downloadDialog=null;});
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        FullTextIndex.WORK.execute(()->{
+            String size;
+            try{size=String.format(new Locale("ru","RU"),"%.1f МБ",FullTextIndex.downloadSize()/1000000.0);}
+            catch(Exception e){size="около 126 МБ (точный размер сейчас недоступен и может отличаться)";}
+            final String exact=size;
+            runOnUiThread(()->{
+                if(!alive()||!dialog.isShowing())return;
+                dialog.setMessage(downloadExplanation(update,exact));
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+            });
+        });
     }
     private void setCoverage(Coverage c){
         if(c!=null)currentCoverage=c;

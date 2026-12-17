@@ -16,6 +16,14 @@ import java.util.List;
 
 @RunWith(AndroidJUnit4.class)
 public class FullTextUiTest {
+    @Test public void downloadExplanationShowsSizeAndOfflinePurpose(){
+        String explanation=FullTextActivity.downloadExplanation(false,"125,8 МБ");
+        assertTrue(explanation.contains("125,8 МБ"));
+        assertTrue(explanation.contains("по текстам всех клинических рекомендаций"));
+        assertTrue(explanation.contains("без интернета"));
+        assertTrue(explanation.contains("PDF"));
+        assertTrue(explanation.contains("Wi-Fi"));
+    }
     @Test public void searchGroupsPagesAndRestoresAfterRotation() throws Exception {
         Context ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
         SeedImporter.ensureSeeded(ctx);

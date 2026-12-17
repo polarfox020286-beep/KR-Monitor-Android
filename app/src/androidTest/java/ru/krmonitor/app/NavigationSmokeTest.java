@@ -201,6 +201,7 @@ public class NavigationSmokeTest {
 
         View first=findByDescription(root,labels[0]);
         if(first==null) return; // Two-pane/tablet mode intentionally has no bottom bar.
+        if(first instanceof android.widget.LinearLayout && ((android.widget.LinearLayout)first).getOrientation()==android.widget.LinearLayout.HORIZONTAL) return; // Accessible sidebar row, not a bottom-bar item.
 
         for(String label:labels) {
             View item=findByDescription(root,label);

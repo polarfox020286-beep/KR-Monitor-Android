@@ -59,6 +59,16 @@ final class FullTextIndex {
             }
         }finally{conn.disconnect();}
     }
+    static long downloadSize()throws Exception{
+        JSONObject meta=remoteMetadata();
+        long size=meta.optLong("size",-1);
+        if(!"file".equals(meta.optString("type"))||size<=0||size>MAX_COMPRESSED)throw new IOException("Некорректный индекс");
+        return size;
+    }
+    private static String remoteQuery(){return "?public_key="+Uri.encode(PdfManager.BACKUP_FOLDER)+"&path="+Uri.encode(PATH);}
+    private static JSONObject remoteMetadata()throws Exception{
+        return indexJson(PdfManager.DISK_API+remoteQuery()+"&fields="+Uri.encode("type,size,sha256,modified"));
+    }
     static boolean refresh(Context c,boolean force)throws Exception{return refresh(c,force,null);}
     static synchronized boolean refresh(Context c,boolean force,Progress progress)throws Exception{
         Exception last=null;
@@ -85,9 +95,9 @@ final class FullTextIndex {
         android.content.SharedPreferences p=c.getSharedPreferences("fulltext",0);
         boolean currentSchema=hasCurrentSchema(c);
         if(!force && currentSchema && System.currentTimeMillis()-p.getLong("checked",0)<12*3600*1000L) return false;
-        String query="?public_key="+Uri.encode(PdfManager.BACKUP_FOLDER)+"&path="+Uri.encode(PATH);
+        String query=remoteQuery();
         progress(progress,"Проверка актуальности индекса…");
-        JSONObject meta=indexJson(PdfManager.DISK_API+query+"&fields="+Uri.encode("type,size,sha256,modified"));
+        JSONObject meta=remoteMetadata();
         String hash=meta.optString("sha256","");
         long size=meta.optLong("size",-1);
         if(!"file".equals(meta.optString("type"))||!hash.matches("[0-9a-fA-F]{64}")||size<=0||size>MAX_COMPRESSED) throw new IOException("Некорректный индекс");
