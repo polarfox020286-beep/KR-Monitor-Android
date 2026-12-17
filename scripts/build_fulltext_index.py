@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 import requests
@@ -96,7 +97,7 @@ def api(method, endpoint, params, allowed=(200,)):
         if r.status_code not in allowed: raise RuntimeError(f"Disk {endpoint}: HTTP {r.status_code}")
         return r.status_code,r.json() if r.content else {}
 
-def fetch(path, target, limit):
+def fetch_once(path, target, limit):
     _,link=api("GET","/resources/download",{"path":path})
     href=link["href"]
     if urlsplit(href).scheme!="https":raise RuntimeError("Invalid download URL")
@@ -110,6 +111,19 @@ def fetch(path, target, limit):
                 sha.update(block);out.write(block)
     return sha.hexdigest()
 
+def fetch(path, target, limit, expected=None):
+    for attempt in range(1,5):
+        try:
+            actual=fetch_once(path,target,limit)
+            if expected and actual!=expected:
+                raise RuntimeError("Download checksum mismatch")
+            return actual
+        except (requests.RequestException,RuntimeError) as exc:
+            if attempt==4:raise
+            print(f"Download retry {attempt}/4: {Path(path).name} ({type(exc).__name__})",flush=True)
+            time.sleep(5*attempt)
+    raise RuntimeError("Download exhausted")
+
 def inventory():
     out={}; offset=0
     while True:
@@ -119,18 +133,61 @@ def inventory():
         offset+=len(entries)
         if not entries or offset>=d["_embedded"]["total"]: return out
 
-def publish(file):
-    api("PUT","/resources",{"path":"app:/search-v1"},(201,409))
-    _,link=api("GET","/resources/upload",{"path":PATH,"overwrite":"true"})
-    href=link["href"]
-    if urlsplit(href).scheme!="https":raise RuntimeError("Invalid upload URL")
-    with open(file,"rb") as f, requests.put(href,data=f,timeout=(15,300),allow_redirects=False) as r:
-        if r.status_code not in (200,201,202,204):raise RuntimeError(f"Upload: HTTP {r.status_code}")
-    _,meta=api("GET","/resources",{"path":PATH})
-    with open(file,"rb") as f: hash=hashlib.file_digest(f,"sha256").hexdigest()
-    if meta.get("sha256")!=hash or meta.get("size")!=file.stat().st_size:raise RuntimeError("Uploaded index verification failed")
+def sha256(file):
+    with open(file,"rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
 
-def build():
+def verified(path, hash, size):
+    code,meta=api("GET","/resources",{"path":path},(200,404))
+    return code==200 and meta.get("sha256")==hash and meta.get("size")==size
+
+def wait_verified(path, hash, size, seconds=90):
+    for _ in range(max(1,seconds//5)):
+        try:
+            if verified(path,hash,size):return True
+        except (requests.RequestException,RuntimeError):pass
+        time.sleep(5)
+    return False
+
+def publish(file):
+    file=Path(file)
+    if not file.is_file() or file.stat().st_size>MAX_COMP:
+        raise RuntimeError("Missing or oversized index")
+    size=file.stat().st_size;hash=sha256(file)
+    print(f"Publishing verified index: {size:,} bytes, SHA-256 {hash}",flush=True)
+    api("PUT","/resources",{"path":"app:/search-v1"},(201,409))
+    if wait_verified(PATH,hash,size,5):
+        print("Index already published and verified",flush=True);return
+    stage=PATH+".uploading"
+    for attempt in range(1,5):
+        try:
+            if not wait_verified(stage,hash,size,5):
+                _,link=api("GET","/resources/upload",{"path":stage,"overwrite":"true"})
+                href=link["href"]
+                if urlsplit(href).scheme!="https":raise RuntimeError("Invalid upload URL")
+                print(f"Upload attempt {attempt}/4",flush=True)
+                # requests/urllib3 use the connect timeout for socket writes too.
+                with open(file,"rb") as f, requests.put(href,data=f,timeout=(180,300),allow_redirects=False) as r:
+                    if r.status_code not in (200,201,202,204):raise RuntimeError(f"Upload: HTTP {r.status_code}")
+            if not wait_verified(stage,hash,size):raise RuntimeError("Staging checksum/size not confirmed")
+            break
+        except (requests.RequestException,RuntimeError) as exc:
+            print(f"Upload attempt {attempt}/4 failed ({type(exc).__name__})",flush=True)
+            if attempt==4:raise RuntimeError("Upload exhausted; recover index from workflow artifact") from None
+            time.sleep(15*attempt)
+    # Never overwrite the live file until the staged upload is fully verified.
+    for attempt in range(1,4):
+        try:
+            if wait_verified(PATH,hash,size,5):break
+            api("POST","/resources/move",{"from":stage,"path":PATH,"overwrite":"true"},(201,202))
+            if wait_verified(PATH,hash,size,180):break
+        except (requests.RequestException,RuntimeError):
+            if wait_verified(PATH,hash,size,30):break
+        if attempt==3:raise RuntimeError("Could not verify published index; artifact retained")
+        time.sleep(10*attempt)
+    if not wait_verified(PATH,hash,size,30):raise RuntimeError("Published index checksum/size not confirmed")
+    print("Index published successfully (SHA-256 and size verified)",flush=True)
+
+def build(output):
     ids=[str(r["id"]) for r in json.loads(Path("data/catalog.json").read_text())]
     assert len(ids)>=500 and len(set(ids))==len(ids) and all(re.fullmatch(r"\d+_\d+",i) for i in ids)
     files=inventory()
@@ -139,7 +196,7 @@ def build():
         code,meta=api("GET","/resources",{"path":PATH},(200,404))
         if code==200:
             previous_gz=t/"old.gz"
-            if fetch(PATH,previous_gz,MAX_COMP)!=meta.get("sha256"):raise RuntimeError("Previous checksum mismatch")
+            fetch(PATH,previous_gz,MAX_COMP,meta.get("sha256"))
             with gzip.open(previous_gz,"rb") as src,open(old,"wb") as dst:
                 count=0
                 while chunk:=src.read(65536):
@@ -162,7 +219,7 @@ def build():
                         db.executemany("INSERT INTO pages VALUES(?,?,?,?)",previous.execute("SELECT doc_id,page,body,terms FROM pages WHERE doc_id=?",(cid,)))
                         total_text+=int(old_doc[3]>0);continue
                     pdf=t/"source.pdf"
-                    if fetch("app:/pdf/"+cid+".pdf",pdf,MAX_PDF)!=hash:raise RuntimeError("PDF hash mismatch")
+                    fetch("app:/pdf/"+cid+".pdf",pdf,MAX_PDF,hash)
                     n=0;text_pages=0
                     for i,body in extract(pdf):
                         n+=1
@@ -186,7 +243,9 @@ def build():
         packed=t/"index.sqlite.gz"
         with open(new,"rb") as src,gzip.open(packed,"wb",compresslevel=5) as dst:shutil.copyfileobj(src,dst)
         if packed.stat().st_size>MAX_COMP:raise RuntimeError("Index exceeds client limit")
-        publish(packed)
+        output=Path(output); output.parent.mkdir(parents=True,exist_ok=True)
+        os.replace(packed,output) if packed.stat().st_dev==output.parent.stat().st_dev else shutil.move(packed,output)
+        print(f"Saved verified index: {output.stat().st_size:,} bytes",flush=True)
 
 def test():
     assert stem("тромбозом")==stem("тромбоза")==stem("тромбоз")
@@ -196,9 +255,49 @@ def test():
     db.execute("INSERT INTO documents VALUES('123_1','hash',5,1)")
     db.execute("INSERT INTO pages VALUES(?,?,?,?)",("123_1",4,text,terms(text)))
     assert db.execute("SELECT doc_id,page FROM pages WHERE pages MATCH ?",(f'"{stem("тромбоз")}" AND "{stem("пневмония")}"',)).fetchone()==("123_1",4)
-    print("Index tests passed")
+    # Simulate transient read/write failures without live credentials.
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as tmp:
+        target=Path(tmp)/"source.pdf"
+        with patch(__name__+".fetch_once",side_effect=[requests.ConnectionError("timeout"),"abc"]) as fetch_mock, patch("time.sleep"):
+            assert fetch("app:/pdf/123_1.pdf",target,100,"abc")=="abc"
+            assert fetch_mock.call_count==2
+        target.write_bytes(b"index")
+        state={"stage":False,"live":False,"uploads":0}
+        class Response:
+            status_code=201
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+        def fake_api(method,endpoint,params,allowed=(200,)):
+            if endpoint=="/resources/upload":
+                return 200,{"href":"https://example.invalid/upload"}
+            if endpoint=="/resources/move":
+                assert state["stage"]
+                state["live"]=True
+            return 201,{}
+        def fake_put(*args,**kwargs):
+            state["uploads"]+=1
+            if state["uploads"]==1:raise requests.ConnectionError("timeout")
+            state["stage"]=True
+            return Response()
+        def fake_verify(path,*args):
+            return state["live"] if path==PATH else state["stage"]
+        with patch(__name__+".api",side_effect=fake_api),patch("requests.put",side_effect=fake_put),patch(__name__+".wait_verified",side_effect=fake_verify),patch("time.sleep"):
+            publish(target)
+        assert state["uploads"]==2 and state["live"]
+    print("Index and retry tests passed")
 
 if __name__=="__main__":
-    import sys
-    if "--test" in sys.argv:test()
-    else:build()
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--test",action="store_true")
+    parser.add_argument("--build-only",type=Path)
+    parser.add_argument("--publish-only",type=Path)
+    args=parser.parse_args()
+    if args.test:test()
+    elif args.publish_only:publish(args.publish_only)
+    elif args.build_only:build(args.build_only)
+    else:
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"index.sqlite.gz"
+            build(path);publish(path)
