@@ -24,6 +24,23 @@ public class FullTextUiTest {
         assertTrue(explanation.contains("PDF"));
         assertTrue(explanation.contains("Wi-Fi"));
     }
+    @Test public void knownReplacementReconcilesWithoutLosingFavoritesOrHistory(){
+        Context ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        DbHelper db=new DbHelper(ctx);
+        SQLiteDatabase sql=db.getWritableDatabase();
+        sql.beginTransaction();
+        try{
+            db.upsert(new Recommendation("764","764_1","Полипы эндометрия","KR764_1.pdf","N84.0"),"");
+            db.upsert(new Recommendation("1091","1091_1","Полипы эндометрия","KR1091_1.pdf","N84.0, N84.8"),"");
+            db.setFavorite("764",true); db.markViewed("764");
+            assertTrue(db.reconcileEndometrialPolyps());
+            assertNull(db.getByBase("764"));
+            assertNotNull(db.getById("1091_1"));
+            assertTrue(db.isFavorite("1091"));
+            assertTrue(db.history(200).stream().anyMatch(r->r.id.equals("1091_1")));
+            assertFalse(db.reconcileEndometrialPolyps());
+        }finally{sql.endTransaction();db.close();}
+    }
     @Test public void searchGroupsPagesAndRestoresAfterRotation() throws Exception {
         Context ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
         SeedImporter.ensureSeeded(ctx);

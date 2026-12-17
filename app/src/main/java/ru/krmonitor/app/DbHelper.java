@@ -120,6 +120,33 @@ public class DbHelper extends SQLiteOpenHelper {
         }
     }
 
+    // Confirmed replacement in the official registry: 764_1 -> 1091_1.
+    // Only reconcile this known pair, never remove unrelated unavailable KRs.
+    public boolean reconcileEndometrialPolyps(){
+        SQLiteDatabase db=getWritableDatabase();
+        db.beginTransaction();
+        try{
+            try(Cursor c=db.rawQuery("SELECT current_id,title FROM recs WHERE base_id IN ('764','1091')",null)){
+                boolean old=false,current=false;
+                while(c.moveToNext()){
+                    if(!"Полипы эндометрия".equalsIgnoreCase(c.getString(1).trim()))continue;
+                    if("764_1".equals(c.getString(0)))old=true;
+                    if(c.getString(0).startsWith("1091_"))current=true;
+                }
+                if(!old||!current)return false;
+            }
+            // Preserve existing favorites and latest viewing time; prefer the
+            // current record's custom profile if both records have overrides.
+            db.execSQL("INSERT OR REPLACE INTO history(base_id,viewed_at) SELECT '1091',MAX(viewed_at) FROM history WHERE base_id IN ('764','1091') GROUP BY 1");
+            db.execSQL("INSERT OR REPLACE INTO favorites(base_id,added_at) SELECT '1091',MAX(added_at) FROM favorites WHERE base_id IN ('764','1091') GROUP BY 1");
+            db.execSQL("INSERT OR IGNORE INTO profile_custom(base_id,mode,profiles) SELECT '1091',mode,profiles FROM profile_custom WHERE base_id='764'");
+            for(String table:new String[]{"history","favorites","profile_custom","recs"})db.delete(table,"base_id=?",new String[]{"764"});
+            // Historical change events and PDF files are retained unchanged.
+            db.setTransactionSuccessful();
+            return true;
+        }finally{db.endTransaction();}
+    }
+
     public Recommendation getByBase(String base) {
         try(Cursor c=getReadableDatabase().query("recs",null,"base_id=?",new String[]{base},null,null,null)) {
             if(c.moveToFirst()) return fromCursor(c); return null;

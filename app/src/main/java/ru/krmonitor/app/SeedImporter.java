@@ -25,10 +25,14 @@ public final class SeedImporter {
             File badPart=new File(PdfManager.pdfDir(context),"KR439_1.pdf.part");
             if(badPart.exists()) badPart.delete();
             p.edit().putInt("catalog_repair_version",REPAIR_VERSION).apply();
+            db.reconcileEndometrialPolyps();
+            db.close();
             return;
         }
 
         if(db.count()==0) importAsset(context,db);
+        db.reconcileEndometrialPolyps();
+        db.close();
     }
 
     private static void importAsset(Context context,DbHelper db) throws Exception {

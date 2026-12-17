@@ -33,7 +33,9 @@ final class FullTextIndex {
         android.content.SharedPreferences p=c.getSharedPreferences("fulltext",0);
         String h=p.getString("hash","");
         long t=p.getLong("installed_at",0);
-        String date=t>0?java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(new Date(t)):"дата загрузки неизвестна";
+        String modified=p.getString("remote_modified","");
+        String date=modified.length()>=10?"Опубликован: "+modified.substring(8,10)+"."+modified.substring(5,7)+"."+modified.substring(0,4)
+            :t>0?"Загружен: "+java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(new Date(t)):"Индекс установлен";
         return date+(h.length()>=12?" · "+h.substring(0,12):"");
     }
     static String reason(Exception e){
@@ -59,10 +61,16 @@ final class FullTextIndex {
             }
         }finally{conn.disconnect();}
     }
-    static long downloadSize()throws Exception{
+    static long downloadSize(Context c)throws Exception{
         JSONObject meta=remoteMetadata();
         long size=meta.optLong("size",-1);
-        if(!"file".equals(meta.optString("type"))||size<=0||size>MAX_COMPRESSED)throw new IOException("Некорректный индекс");
+        String hash=meta.optString("sha256","");
+        if(!"file".equals(meta.optString("type"))||!hash.matches("[0-9a-fA-F]{64}")||size<=0||size>MAX_COMPRESSED)throw new IOException("Некорректный индекс");
+        android.content.SharedPreferences p=c.getSharedPreferences("fulltext",0);
+        if(hasCurrentSchema(c)&&hash.equalsIgnoreCase(p.getString("hash",""))){
+            p.edit().putString("remote_modified",meta.optString("modified","")).putLong("checked",System.currentTimeMillis()).apply();
+            return 0;
+        }
         return size;
     }
     private static String remoteQuery(){return "?public_key="+Uri.encode(PdfManager.BACKUP_FOLDER)+"&path="+Uri.encode(PATH);}
@@ -101,8 +109,8 @@ final class FullTextIndex {
         String hash=meta.optString("sha256","");
         long size=meta.optLong("size",-1);
         if(!"file".equals(meta.optString("type"))||!hash.matches("[0-9a-fA-F]{64}")||size<=0||size>MAX_COMPRESSED) throw new IOException("Некорректный индекс");
-        if(currentSchema&&hash.equalsIgnoreCase(p.getString("hash",""))&&!(force&&progress!=null)) {
-            p.edit().putLong("checked",System.currentTimeMillis()).apply();return false;
+        if(currentSchema&&hash.equalsIgnoreCase(p.getString("hash",""))) {
+            p.edit().putString("remote_modified",meta.optString("modified","")).putLong("checked",System.currentTimeMillis()).apply();return false;
         }
         long free=c.getFilesDir().getUsableSpace();
         if(free<size*2+32*1024*1024L) throw new IOException("Недостаточно свободного места");
@@ -143,7 +151,7 @@ final class FullTextIndex {
                 }
             }
             Files.move(dbtmp.toPath(),file(c).toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
-            p.edit().putString("hash",hash).putLong("checked",System.currentTimeMillis()).putLong("installed_at",System.currentTimeMillis()).commit();
+            p.edit().putString("hash",hash).putString("remote_modified",meta.optString("modified","")).putLong("checked",System.currentTimeMillis()).putLong("installed_at",System.currentTimeMillis()).commit();
             return true;
         } finally {tmp.delete();if(dbtmp!=null)dbtmp.delete();}
     }

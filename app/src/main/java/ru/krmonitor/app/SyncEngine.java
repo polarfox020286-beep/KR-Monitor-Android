@@ -119,6 +119,8 @@ public final class SyncEngine {
                 }
             }
 
+            if(db.reconcileEndometrialPolyps()) technicalRemaps++;
+
             Set<String> pending=new LinkedHashSet<>(
                     prefs.getStringSet("pending_pdf_ids",Collections.emptySet())
             );

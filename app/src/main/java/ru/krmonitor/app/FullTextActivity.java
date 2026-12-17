@@ -89,6 +89,7 @@ public final class FullTextActivity extends Activity {
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         DbHelper db=new DbHelper(this);
+        db.reconcileEndometrialPolyps();
         for(Recommendation r:db.all()){
             catalog.put(r.id,r);Set<String> group=new LinkedHashSet<>(ProfileClassifier.groupsFor(r));
             DbHelper.ProfileRule rule=db.getProfileRule(r.baseId);
@@ -137,7 +138,7 @@ public final class FullTextActivity extends Activity {
     private boolean alive(){return !isFinishing()&&!isDestroyed();}
     private void showIndex(){
         String body=currentCoverage!=null?currentCoverage.details():"Индекс скачан. Данные об охвате загружаются.";
-        body+="\n\nУстановленная копия: "+FullTextIndex.installedVersion(this);
+        body+="\n\n"+FullTextIndex.installedVersion(this);
         if(!indexWarning.isEmpty())body+="\n\n"+indexWarning;
         new AlertDialog.Builder(this).setTitle("Поисковый индекс").setMessage(body).setPositiveButton("Обновить",(d,w)->confirmDownload(true)).setNegativeButton("Закрыть",null).show();
     }
@@ -161,13 +162,26 @@ public final class FullTextActivity extends Activity {
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
         FullTextIndex.WORK.execute(()->{
-            String size;
-            try{size=String.format(new Locale("ru","RU"),"%.1f МБ",FullTextIndex.downloadSize()/1000000.0);}
-            catch(Exception e){size="около 126 МБ (точный размер сейчас недоступен и может отличаться)";}
-            final String exact=size;
+            long bytes=-1;
+            try{bytes=FullTextIndex.downloadSize(getApplicationContext());}
+            catch(Exception e){/* Keep the existing index when metadata is unavailable. */}
+            final long size=bytes;
             runOnUiThread(()->{
                 if(!alive()||!dialog.isShowing())return;
-                dialog.setMessage(downloadExplanation(update,exact));
+                if(size==0){
+                    dialog.dismiss();
+                    indexWarning="";
+                    setCoverage(currentCoverage);
+                    new AlertDialog.Builder(this).setTitle("Индекс актуален")
+                        .setMessage("Установлена последняя версия поискового индекса. Повторная загрузка не требуется.")
+                        .setPositiveButton("Закрыть",null).show();
+                    return;
+                }
+                if(size<0){
+                    dialog.setMessage("Не удалось проверить актуальность индекса."+ (FullTextIndex.available(this)?" Сохранённый индекс доступен для поиска без интернета.":" Проверьте подключение к интернету и повторите попытку."));
+                    return;
+                }
+                dialog.setMessage(downloadExplanation(update,String.format(new Locale("ru","RU"),"%.1f МБ",size/1000000.0)));
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
             });
         });
@@ -177,14 +191,14 @@ public final class FullTextActivity extends Activity {
         if(!FullTextIndex.available(this)){indexStatus.setText("Индекс недоступен. Нажмите «Загрузить индекс».");indexStatus.setTextColor(WARN);return;}
         if(busy){indexStatus.setText("Проверка обновления индекса…");indexStatus.setTextColor(MUTED);return;}
         String info=currentCoverage==null?"Индекс доступен":currentCoverage.summary();
-        if(!indexWarning.isEmpty())info+=" · сохранённая копия";
+        if(!indexWarning.isEmpty())info+=" · офлайн";
         indexStatus.setText(info+"  ›");indexStatus.setTextColor((currentCoverage!=null&&currentCoverage.hasGaps())||!indexWarning.isEmpty()?WARN:MUTED);
     }
     private void refresh(boolean force){
         if(busy)return;busy=true;indexButton.setEnabled(false);indexStatus.setText(FullTextIndex.available(this)?"Проверка обновления индекса…":"Загрузка индекса…");
         FullTextIndex.WORK.execute(()->{
             String warning="";boolean changed=false;
-            try{changed=FullTextIndex.refresh(getApplicationContext(),force,status->runOnUiThread(()->{if(alive()&&busy)indexStatus.setText(status);}));}catch(Exception e){warning=FullTextIndex.reason(e)+(FullTextIndex.available(this)?" Используется прежняя копия.":"");}
+            try{changed=FullTextIndex.refresh(getApplicationContext(),force,status->runOnUiThread(()->{if(alive()&&busy)indexStatus.setText(status);}));}catch(Exception e){warning=FullTextIndex.reason(e)+(FullTextIndex.available(this)?" Поиск работает по сохранённому индексу.":"");}
             final String w=warning;final boolean updated=changed;
             runOnUiThread(()->{
                 if(!alive())return;busy=false;indexWarning=w;indexButton.setEnabled(true);
