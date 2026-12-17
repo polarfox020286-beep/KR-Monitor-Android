@@ -125,7 +125,9 @@ jobs:
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             adb shell am instrument -w -r -e class ru.krmonitor.app.NavigationSmokeTest,ru.krmonitor.app.FullTextUiTest ru.krmonitor.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/ui-result.txt"
-            grep -F "OK (2 tests)" "$RUNNER_TEMP/ui-result.txt"
+            EXPECTED=$(grep -hE '^[[:space:]]*@Test([[:space:]]|$)' app/src/androidTest/java/ru/krmonitor/app/NavigationSmokeTest.java app/src/androidTest/java/ru/krmonitor/app/FullTextUiTest.java | wc -l | tr -d '[:space:]')
+            test "$EXPECTED" -ge 2
+            grep -F "OK ($EXPECTED tests)" "$RUNNER_TEMP/ui-result.txt"
 
             mkdir -p "$GITHUB_WORKSPACE/ui-artifacts/${{ matrix.name }}"
 
