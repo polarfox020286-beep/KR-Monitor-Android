@@ -1,0 +1,58 @@
+package ru.krmonitor.app;
+import static org.junit.Assert.*;
+import android.content.Context;
+import android.content.Intent;
+import android.database.sqlite.SQLiteDatabase;
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.uiautomator.By;
+import androidx.test.uiautomator.UiDevice;
+import androidx.test.uiautomator.Until;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import java.io.File;
+import java.util.List;
+
+@RunWith(AndroidJUnit4.class)
+public class FullTextUiTest {
+    @Test public void searchGroupsPagesAndRestoresAfterRotation() throws Exception {
+        Context ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        SeedImporter.ensureSeeded(ctx);
+        DbHelper db=new DbHelper(ctx);List<Recommendation> all=db.all();db.close();assertTrue(all.size()>=2);
+        // This fixture is written only on an isolated instrumentation emulator.
+        File index=new File(ctx.getFilesDir(),"kr-text-v1.sqlite");
+        assertFalse("Do not overwrite a real index",index.exists());
+        try {
+            try(SQLiteDatabase f=SQLiteDatabase.openOrCreateDatabase(index,null)){
+                f.execSQL("PRAGMA user_version=1");
+                f.execSQL("CREATE TABLE documents(id TEXT PRIMARY KEY,hash TEXT,page_count INTEGER,text_pages INTEGER)");
+                f.execSQL("CREATE VIRTUAL TABLE pages USING fts4(doc_id,page,body,terms,notindexed=doc_id,notindexed=page,notindexed=body,tokenize=unicode61)");
+                for(int i=0;i<2;i++){
+                    String id=all.get(i).id;
+                    f.execSQL("INSERT INTO documents VALUES(?,?,?,?)",new Object[]{id,"demo",2,2});
+                    for(int p=0;p<(i==0?2:1);p++)f.execSQL("INSERT INTO pages VALUES(?,?,?,?)",new Object[]{id,p,"Уровень лактата повышен.", "уровен лактат повышен"});
+                }
+            }
+            ctx.getSharedPreferences("fulltext",0).edit().putLong("checked",System.currentTimeMillis()).commit();
+            UiDevice device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+            Intent intent=new Intent(ctx,FullTextActivity.class).putExtra("query","лактат");
+            try(ActivityScenario<FullTextActivity> sc=ActivityScenario.launch(intent)){
+                assertNotNull(device.wait(Until.findObject(By.text("Найдено: 2 КР · 3 стр.")),15000));
+                sc.onActivity(a->assertEquals(2,findList(a.getWindow().getDecorView()).getAdapter().getCount()));
+                sc.recreate();
+                assertNotNull(device.wait(Until.findObject(By.text("Найдено: 2 КР · 3 стр.")),15000));
+                sc.onActivity(a->{android.widget.ListView l=findList(a.getWindow().getDecorView());assertNotNull(l);l.performItemClick(l.getChildAt(0),0,0);});
+                assertNotNull(device.wait(Until.findObject(By.textContains("Страница 1")),15000));
+            }
+        }finally{
+            index.delete();
+            ctx.getSharedPreferences("fulltext",0).edit().remove("checked").apply();
+        }
+    }
+    private static android.widget.ListView findList(android.view.View v){
+        if(v instanceof android.widget.ListView)return (android.widget.ListView)v;
+        if(v instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)v;for(int i=0;i<g.getChildCount();i++){android.widget.ListView found=findList(g.getChildAt(i));if(found!=null)return found;}}
+        return null;
+    }
+}

@@ -43,11 +43,18 @@ final class RussianSearch {
         for(String t:terms(q)) if(!t.isEmpty()) items.add("\""+t+"\"");
         return String.join(" AND ",items);
     }
-    static String excerpt(String page,String q) {
-        Set<String> terms=new HashSet<>(terms(q));
-        Matcher m=WORD.matcher(normalize(page)); int pos=0;
-        while(m.find()) if(terms.contains(stem(m.group()))) {pos=m.start();break;}
-        int start=Math.max(0,pos-80), end=Math.min(page.length(),pos+260);
-        return (start>0?"…":"")+page.substring(start,end)+(end<page.length()?"…":"");
+    static List<int[]> matchingRanges(String text,String q) {
+        Set<String> terms=new HashSet<>(terms(q));ArrayList<int[]> out=new ArrayList<>();
+        Matcher m=Pattern.compile("[a-zа-яё0-9]+",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE).matcher(text);
+        while(m.find())if(terms.contains(stem(m.group())))out.add(new int[]{m.start(),m.end()});
+        return out;
+    }
+    static String excerpt(String page,String q){return excerpt(page,q,80,260);}
+    static String excerpt(String page,String q,int before,int after) {
+        List<int[]> matches=matchingRanges(page,q);int pos=matches.isEmpty()?0:matches.get(0)[0],finish=matches.isEmpty()?0:matches.get(0)[1];
+        int start=Math.max(0,pos-before),end=Math.min(page.length(),Math.max(pos+after,finish));
+        if(start>0)while(start<pos&&!Character.isWhitespace(page.charAt(start-1)))start++;
+        if(end<page.length())while(end>finish&&!Character.isWhitespace(page.charAt(end)))end--;
+        return (start>0?"… ":"")+page.substring(start,end).trim()+(end<page.length()?" …":"");
     }
 }
