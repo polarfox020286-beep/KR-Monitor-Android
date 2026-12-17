@@ -20,7 +20,8 @@ public class FullTextUiTest {
         FullTextActivity.Coverage coverage=new FullTextActivity.Coverage(795,795,27,23,33,true,java.util.Collections.emptyList());
         String text=coverage.details();
         assertTrue(text.contains("795 из 795"));
-        assertTrue(text.contains("без интернета"));
+        assertTrue(text.contains("с интернетом и без него"));
+        assertTrue(text.contains("по текстам всех КР"));
         assertTrue(text.contains("отдельных страницах"));
         assertFalse(text.contains("23"));
         assertFalse(text.contains("33"));
@@ -33,7 +34,8 @@ public class FullTextUiTest {
         String explanation=FullTextActivity.downloadExplanation(false,"125,8 МБ");
         assertTrue(explanation.contains("125,8 МБ"));
         assertTrue(explanation.contains("по текстам всех клинических рекомендаций"));
-        assertTrue(explanation.contains("без интернета"));
+        assertTrue(explanation.contains("с интернетом и без него"));
+        assertTrue(explanation.contains("необходимо скачать поисковый индекс"));
         assertTrue(explanation.contains("PDF"));
         assertTrue(explanation.contains("Wi-Fi"));
     }
