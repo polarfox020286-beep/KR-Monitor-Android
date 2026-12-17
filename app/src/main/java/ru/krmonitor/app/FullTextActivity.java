@@ -55,18 +55,10 @@ public final class FullTextActivity extends Activity {
         String summary(){return "Поиск: "+count+" из "+total+" КР"+(count<total?" · не все КР":partial>0?" · есть ограничения":" · офлайн");}
         String details(){
             StringBuilder message=new StringBuilder("Доступно для поиска: "+count+" из "+total+" КР.\n\n");
-            if(enhanced){
-                if(blank>0)message.append("Пустых страниц: ").append(blank).append(" (не снижают охват поиска).\n\n");
-                if(unreadable>0)message.append("Страниц без извлечённого текста: ").append(unreadable).append(" в ").append(partial).append(" КР. Это могут быть изображения, схемы или сканы.\n\n");
-            }else if(partial>0)message.append(partial).append(" КР содержат страницы без извлечённого текста. Обновите индекс для более точной диагностики.\n\n");
-            if(!missing.isEmpty()){
-                message.append("КР без поискового текста: ").append(missing.size()).append(".\n");
-                for(int i=0;i<Math.min(10,missing.size());i++)message.append("• ").append(missing.get(i)).append("\n");
-                if(missing.size()>10)message.append("И ещё ").append(missing.size()-10).append(".\n");
-                message.append("\n");
-            }
-            if(hasGaps())message.append("Поиск может пропустить совпадения. ");
-            return message.append("После загрузки индекса поиск работает без интернета. PDF для офлайн-просмотра нужно скачать отдельно.").toString();
+            message.append("Индекс позволяет искать слова и фразы по текстам КР без интернета. PDF для просмотра без интернета скачиваются отдельно.");
+            if(count<total)message.append("\n\nНекоторые КР пока недоступны для поиска.");
+            if(partial>0)message.append("\n\nТекст на отдельных страницах может не находиться.");
+            return message.toString();
         }
     }
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -137,9 +129,9 @@ public final class FullTextActivity extends Activity {
     }
     private boolean alive(){return !isFinishing()&&!isDestroyed();}
     private void showIndex(){
-        String body=currentCoverage!=null?currentCoverage.details():"Индекс скачан. Данные об охвате загружаются.";
-        body+="\n\n"+FullTextIndex.installedVersion(this);
-        if(!indexWarning.isEmpty())body+="\n\n"+indexWarning;
+        String body=currentCoverage!=null?currentCoverage.details():"Индекс позволяет искать слова и фразы по текстам КР без интернета. Проверяем охват поиска…";
+        
+        if(!indexWarning.isEmpty())body+="\n\nНе удалось проверить обновление. Поиск работает по сохранённому индексу.";
         new AlertDialog.Builder(this).setTitle("Поисковый индекс").setMessage(body).setPositiveButton("Обновить",(d,w)->confirmDownload(true)).setNegativeButton("Закрыть",null).show();
     }
     private AlertDialog downloadDialog;

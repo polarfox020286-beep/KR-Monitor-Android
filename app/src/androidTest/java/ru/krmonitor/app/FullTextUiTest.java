@@ -16,6 +16,19 @@ import java.util.List;
 
 @RunWith(AndroidJUnit4.class)
 public class FullTextUiTest {
+    @Test public void coverageDialogShowsOnlyEssentialInformation(){
+        FullTextActivity.Coverage coverage=new FullTextActivity.Coverage(795,795,27,23,33,true,java.util.Collections.emptyList());
+        String text=coverage.details();
+        assertTrue(text.contains("795 из 795"));
+        assertTrue(text.contains("без интернета"));
+        assertTrue(text.contains("отдельных страницах"));
+        assertFalse(text.contains("23"));
+        assertFalse(text.contains("33"));
+        assertFalse(text.contains("27"));
+        FullTextActivity.Coverage missing=new FullTextActivity.Coverage(795,796,0,0,0,true,java.util.Collections.singletonList("Тестовая КР"));
+        assertTrue(missing.details().contains("Некоторые КР пока недоступны"));
+        assertFalse(missing.details().contains("Тестовая КР"));
+    }
     @Test public void downloadExplanationShowsSizeAndOfflinePurpose(){
         String explanation=FullTextActivity.downloadExplanation(false,"125,8 МБ");
         assertTrue(explanation.contains("125,8 МБ"));
