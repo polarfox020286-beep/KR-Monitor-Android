@@ -151,6 +151,7 @@ public final class SyncEngine {
                 notifyUpdates(context,added,updated,newlyAdded,newlyUpdated);
             }
 
+            if(added+updated+technicalRemaps>0) FullTextIndex.refreshIfInstalled(context,true);
             String msg;
             if(added==0 && updated==0) {
                 msg="Новых или обновлённых клинических рекомендаций не найдено.";

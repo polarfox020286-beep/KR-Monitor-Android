@@ -31,7 +31,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install requests pypdfium2 pillow
+      - run: python -m pip install requests pypdfium2 pillow pypdf
       - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng
       - run: python scripts/build_fulltext_index.py --test
       - name: Recover previously built index
@@ -42,6 +42,18 @@ jobs:
           path: index-output
           run-id: ${{ inputs.recover_run_id }}
           github-token: ${{ github.token }}
+      - name: Refresh current official catalog before development/manual build
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.recover_run_id == '')
+        run: |
+          python scripts/build_seed.py
+          cp app/src/main/assets/seed_catalog.json data/catalog.json
+      - name: Mirror new official PDF versions before development/manual build
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.recover_run_id == '')
+        env:
+          YANDEX_DISK_TOKEN: ${{ secrets.YANDEX_DISK_TOKEN }}
+          MODE: sync
+          BATCH: '100'
+        run: python scripts/sync_kr_pdf_backup.py
       - name: Generate and verify index
         if: github.event_name != 'workflow_dispatch' || inputs.recover_run_id == ''
         env:

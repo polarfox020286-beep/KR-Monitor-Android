@@ -98,14 +98,16 @@ def main():
                     cid = f"{code}_{ver}"
             title = str(row.get("Name") or row.get("name") or "").strip()
             mkb = extract_mkb(row.get("Mkbs") or row.get("mkbs"))
-            if not cid or "_" not in cid or len(title) < 3:
+            if not re.fullmatch(r"\d+_\d+",cid) or len(title) < 3 or (cid=="439_1" and "rfr" in title.lower()):
                 continue
             base = cid.split("_", 1)[0]
             prev = records.get(base)
             if prev is None or version(cid) > version(prev["id"]):
                 records[base] = {"id": cid, "title": title, "mkb": mkb}
         loaded += len(data)
-        if not data or loaded >= total:
+        if not data and loaded < total:
+            raise SystemExit('Official registry pagination incomplete')
+        if loaded >= total:
             break
         page += 1
         if page > 20:

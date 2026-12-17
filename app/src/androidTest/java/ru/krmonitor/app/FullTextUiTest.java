@@ -26,11 +26,11 @@ public class FullTextUiTest {
         try {
             try(SQLiteDatabase f=SQLiteDatabase.openOrCreateDatabase(index,null)){
                 f.execSQL("PRAGMA user_version=1");
-                f.execSQL("CREATE TABLE documents(id TEXT PRIMARY KEY,hash TEXT,page_count INTEGER,text_pages INTEGER)");
+                f.execSQL("CREATE TABLE documents(id TEXT PRIMARY KEY,hash TEXT,page_count INTEGER,text_pages INTEGER,blank_pages INTEGER,unreadable_pages INTEGER)");
                 f.execSQL("CREATE VIRTUAL TABLE pages USING fts4(doc_id,page,body,terms,notindexed=doc_id,notindexed=page,notindexed=body,tokenize=unicode61)");
                 for(int i=0;i<2;i++){
                     String id=all.get(i).id;
-                    f.execSQL("INSERT INTO documents VALUES(?,?,?,?)",new Object[]{id,"demo",2,2});
+                    f.execSQL("INSERT INTO documents VALUES(?,?,?,?,?,?)",new Object[]{id,"demo",2,i==0?2:1,i==0?0:1,0});
                     for(int p=0;p<(i==0?2:1);p++)f.execSQL("INSERT INTO pages VALUES(?,?,?,?)",new Object[]{id,p,"Уровень лактата повышен.", "уровен лактат повышен"});
                 }
             }

@@ -44,15 +44,30 @@ public final class FullTextActivity extends Activity {
         Group(Recommendation r,Hit h){rec=r;preview=h;}
     }
     static final class Coverage{
-        final int count,total,partial;
-        Coverage(int a,int b,int c){count=a;total=b;partial=c;}
+        final int count,total,partial,blank,unreadable;
+        final boolean enhanced;
+        final List<String> missing;
+        Coverage(int a,int b,int c,int blank,int unreadable,boolean enhanced,List<String> missing){
+            count=a;total=b;partial=c;this.blank=blank;this.unreadable=unreadable;
+            this.enhanced=enhanced;this.missing=missing;
+        }
         boolean hasGaps(){return count<total||partial>0;}
-        String summary(){return "Индекс: "+count+" из "+total+" КР"+(hasGaps()?" · есть пропуски":" · доступен офлайн");}
-        String details(){return "Доступно для поиска: "+count+" из "+total+" КР.\n\n"
-            +(partial>0?partial+" КР содержат страницы без распознанного текста.\n\n":"")
-            +(count<total?(total-count)+" КР отсутствуют в индексе или не имеют распознанного текста.\n\n":"")
-            +(hasGaps()?"Поиск может пропустить отдельные совпадения. ":"")
-            +"Поиск доступен без интернета после загрузки индекса. Для открытия PDF без интернета файл КР должен быть заранее скачан.";}
+        String summary(){return "Поиск: "+count+" из "+total+" КР"+(count<total?" · не все КР":partial>0?" · есть ограничения":" · офлайн");}
+        String details(){
+            StringBuilder message=new StringBuilder("Доступно для поиска: "+count+" из "+total+" КР.\n\n");
+            if(enhanced){
+                if(blank>0)message.append("Пустых страниц: ").append(blank).append(" (не снижают охват поиска).\n\n");
+                if(unreadable>0)message.append("Страниц без извлечённого текста: ").append(unreadable).append(" в ").append(partial).append(" КР. Это могут быть изображения, схемы или сканы.\n\n");
+            }else if(partial>0)message.append(partial).append(" КР содержат страницы без извлечённого текста. Обновите индекс для более точной диагностики.\n\n");
+            if(!missing.isEmpty()){
+                message.append("КР без поискового текста: ").append(missing.size()).append(".\n");
+                for(int i=0;i<Math.min(10,missing.size());i++)message.append("• ").append(missing.get(i)).append("\n");
+                if(missing.size()>10)message.append("И ещё ").append(missing.size()-10).append(".\n");
+                message.append("\n");
+            }
+            if(hasGaps())message.append("Поиск может пропустить совпадения. ");
+            return message.append("После загрузки индекса поиск работает без интернета. PDF для офлайн-просмотра нужно скачать отдельно.").toString();
+        }
     }
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private GradientDrawable rounded(int fill,int border,int radius){
@@ -149,11 +164,23 @@ public final class FullTextActivity extends Activity {
         });
     }
     private Coverage coverageData(SQLiteDatabase db){
-        int count=0,partial=0;
-        try(Cursor c=db.rawQuery("SELECT id,page_count,text_pages FROM documents",null)){
-            while(c.moveToNext())if(catalog.containsKey(c.getString(0))){if(c.getInt(2)>0){count++;if(c.getInt(2)<c.getInt(1))partial++;}}
+        int count=0,partial=0,blank=0,unreadable=0;
+        boolean enhanced=false;
+        try(Cursor schema=db.rawQuery("PRAGMA table_info(documents)",null)){
+            while(schema.moveToNext())if("blank_pages".equals(schema.getString(1)))enhanced=true;
         }
-        return new Coverage(count,catalog.size(),partial);
+        Set<String> searchable=new HashSet<>();
+        try(Cursor c=db.rawQuery(enhanced?"SELECT id,page_count,text_pages,blank_pages,unreadable_pages FROM documents":"SELECT id,page_count,text_pages FROM documents",null)){
+            while(c.moveToNext())if(catalog.containsKey(c.getString(0))){
+                if(c.getInt(2)>0){count++;searchable.add(c.getString(0));}
+                int empty=enhanced?c.getInt(3):0;
+                int gap=enhanced?c.getInt(4):c.getInt(1)-c.getInt(2);
+                blank+=empty;unreadable+=gap;if(gap>0)partial++;
+            }
+        }
+        List<String> missing=new ArrayList<>();
+        for(Recommendation r:catalog.values())if(!searchable.contains(r.id))missing.add(r.title+" ("+r.id+")");
+        return new Coverage(count,catalog.size(),partial,blank,unreadable,enhanced,missing);
     }
     private void coverage(){
         FullTextIndex.WORK.execute(()->{try(SQLiteDatabase db=FullTextIndex.open(this)){Coverage c=coverageData(db);runOnUiThread(()->{if(alive())setCoverage(c);});}catch(Exception ignored){}});

@@ -21,8 +21,11 @@ final class FullTextIndex {
     static boolean available(Context c){return file(c).isFile();}
     static SQLiteDatabase open(Context c){return SQLiteDatabase.openDatabase(file(c).getPath(),null,SQLiteDatabase.OPEN_READONLY|SQLiteDatabase.NO_LOCALIZED_COLLATORS);}
     static void refreshIfInstalled(Context c) {
+        refreshIfInstalled(c,false);
+    }
+    static void refreshIfInstalled(Context c,boolean force) {
         Context app=c.getApplicationContext();
-        if(available(app)) WORK.execute(()->{try{refresh(app,false);}catch(Exception ignored){}});
+        if(available(app)) WORK.execute(()->{try{refresh(app,force);}catch(Exception ignored){}});
     }
     static synchronized boolean refresh(Context c,boolean force) throws Exception {
         android.content.SharedPreferences p=c.getSharedPreferences("fulltext",0);

@@ -58,9 +58,15 @@ def clean(text):
 def init(db):
     db.executescript("""
     PRAGMA user_version=1;
-    CREATE TABLE documents(id TEXT PRIMARY KEY, hash TEXT NOT NULL, page_count INTEGER, text_pages INTEGER);
+    CREATE TABLE documents(id TEXT PRIMARY KEY, hash TEXT NOT NULL, page_count INTEGER, text_pages INTEGER, blank_pages INTEGER NOT NULL DEFAULT 0, unreadable_pages INTEGER NOT NULL DEFAULT 0);
     CREATE VIRTUAL TABLE pages USING fts4(doc_id, page, body, terms, notindexed=doc_id, notindexed=page, notindexed=body, tokenize=unicode61);
     """)
+
+def is_blank(image):
+    return image.convert("L").getextrema()[0] >= 250
+
+def words(value):
+    return len(WORD.findall(value.lower().replace("ё","е")))
 
 def extract(pdf):
     import pypdfium2 as pdfium
@@ -71,18 +77,28 @@ def extract(pdf):
                 tp=page.get_textpage()
                 try: original=tp.get_text_range()
                 finally: tp.close()
-                if len(WORD.findall(original.lower())) < 12:
+                original=clean(original)
+                blank=False
+                if words(original)<12:
                     try:
                         with tempfile.TemporaryDirectory() as tmp:
                             png=Path(tmp)/"page.png"
                             bitmap=page.render(scale=2.3)
-                            try: bitmap.to_pil().save(png)
+                            try:
+                                image=bitmap.to_pil()
+                                blank=not original and is_blank(image)
+                                if not blank:image.save(png)
                             finally: bitmap.close()
-                            result=subprocess.run(["tesseract",str(png),"stdout","-l","rus+eng","--psm","3"],capture_output=True,timeout=60,check=True)
-                            candidate=result.stdout.decode("utf-8",errors="replace")
-                            if len(candidate)>len(original):original=candidate
-                    except (OSError,subprocess.SubprocessError): pass
-                yield i,clean(original)
+                            if not blank:
+                                for mode in ("3","11","6"):
+                                    try:
+                                        result=subprocess.run(["tesseract",str(png),"stdout","-l","rus+eng","--psm",mode],capture_output=True,timeout=60,check=True)
+                                        candidate=clean(result.stdout.decode("utf-8",errors="replace"))
+                                        if words(candidate)>words(original):original=candidate
+                                        if words(original)>=12:break
+                                    except (OSError,subprocess.SubprocessError):pass
+                    except Exception: pass
+                yield i,original,blank
             finally:page.close()
 
 BASE="https://cloud-api.yandex.net/v1/disk"
@@ -191,6 +207,10 @@ def build(output):
     ids=[str(r["id"]) for r in json.loads(Path("data/catalog.json").read_text())]
     assert len(ids)>=500 and len(set(ids))==len(ids) and all(re.fullmatch(r"\d+_\d+",i) for i in ids)
     files=inventory()
+    current_ids=set(ids)
+    # The Android catalog intentionally retains older records. Include backed-up exact versions too.
+    ids.extend(sorted(name[:-4] for name in files if re.fullmatch(r'\d+_\d+\.pdf',name) and name[:-4] not in current_ids))
+    print(f'Current registry: {len(current_ids)}; additional backed-up versions: {len(ids)-len(current_ids)}',flush=True)
     with tempfile.TemporaryDirectory() as temp:
         t=Path(temp); old=t/"old.sqlite"; previous=None
         code,meta=api("GET","/resources",{"path":PATH},(200,404))
@@ -205,39 +225,64 @@ def build(output):
                     dst.write(chunk)
             previous=sqlite3.connect(old)
             if previous.execute("PRAGMA user_version").fetchone()[0]!=1:raise RuntimeError("Wrong previous index version")
+        enhanced=previous is not None and "blank_pages" in {r[1] for r in previous.execute("PRAGMA table_info(documents)")}
+        if enhanced:
+            prior={r[0]:r[1] for r in previous.execute("SELECT id,hash FROM documents")}
+            if set(prior)==set(ids) and all(prior[cid]==files.get(cid+".pdf",{}).get("sha256") for cid in ids):
+                previous.close()
+                output=Path(output); output.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(previous_gz,output)
+                print("Index unchanged; no OCR or upload required",flush=True)
+                return
         new=t/"index.sqlite"; db=sqlite3.connect(new);init(db)
-        errors=[]; total_text=0
+        errors=[]; total_text=0; current_text=0; blank_total=0; unreadable_total=0
         for cid in ids:
             meta=files.get(cid+".pdf",{})
             hash=meta.get("sha256","")
             if not re.fullmatch(r"[a-fA-F0-9]{64}",hash):errors.append(cid);continue
+            old_doc=None
             try:
                 with db:
                     old_doc=previous.execute("SELECT id,hash,page_count,text_pages FROM documents WHERE id=? AND hash=?",(cid,hash)).fetchone() if previous else None
-                    if old_doc and old_doc[2]==old_doc[3]:
-                        db.execute("INSERT INTO documents VALUES(?,?,?,?)",old_doc)
+                    if old_doc and (enhanced or old_doc[2]==old_doc[3]):
+                        diagnostics=previous.execute("SELECT blank_pages,unreadable_pages FROM documents WHERE id=?",(cid,)).fetchone() if enhanced else (0,0)
+                        db.execute("INSERT INTO documents VALUES(?,?,?,?,?,?)",old_doc+diagnostics)
+                        blank_total+=diagnostics[0]; unreadable_total+=diagnostics[1]
                         db.executemany("INSERT INTO pages VALUES(?,?,?,?)",previous.execute("SELECT doc_id,page,body,terms FROM pages WHERE doc_id=?",(cid,)))
-                        total_text+=int(old_doc[3]>0);continue
+                        total_text+=int(old_doc[3]>0);current_text+=int(cid in current_ids and old_doc[3]>0);continue
                     pdf=t/"source.pdf"
                     fetch("app:/pdf/"+cid+".pdf",pdf,MAX_PDF,hash)
-                    n=0;text_pages=0
-                    for i,body in extract(pdf):
+                    n=0;text_pages=0;blank_pages=0;unreadable_pages=0
+                    for i,body,blank in extract(pdf):
                         n+=1
-                        if not body:continue
+                        if not body:
+                            if blank:blank_pages+=1
+                            else:unreadable_pages+=1
+                            continue
                         text_pages+=1
                         db.execute("INSERT INTO pages VALUES(?,?,?,?)",(cid,i,body,terms(body)))
                     if n==0:raise RuntimeError("Empty PDF")
-                    db.execute("INSERT INTO documents VALUES(?,?,?,?)",(cid,hash,n,text_pages))
-                    total_text+=int(text_pages>0)
+                    if old_doc and text_pages<old_doc[3]:raise RuntimeError("OCR would reduce searchable coverage")
+                    db.execute("INSERT INTO documents VALUES(?,?,?,?,?,?)",(cid,hash,n,text_pages,blank_pages,unreadable_pages))
+                    total_text+=int(text_pages>0);current_text+=int(cid in current_ids and text_pages>0)
+                    blank_total+=blank_pages;unreadable_total+=unreadable_pages
                 print(f"{cid}: indexed",flush=True)
             except Exception as exc:
                 errors.append(cid)
                 print(f"{cid}: {type(exc).__name__}",flush=True)
+                # Retain exact-version text if reprocessing fails.
+                if old_doc:
+                    with db:
+                        diagnostics=(0,old_doc[2]-old_doc[3])
+                        db.execute("INSERT INTO documents VALUES(?,?,?,?,?,?)",old_doc+diagnostics)
+                        db.executemany("INSERT INTO pages VALUES(?,?,?,?)",previous.execute("SELECT doc_id,page,body,terms FROM pages WHERE doc_id=?",(cid,)))
+                    total_text+=int(old_doc[3]>0);current_text+=int(cid in current_ids and old_doc[3]>0)
+                    unreadable_total+=diagnostics[1]
         if previous:previous.close()
-        if total_text<len(ids)*0.9:raise RuntimeError(f"Coverage too low: {total_text}/{len(ids)}. Kept previous index.")
+        if current_text<len(current_ids)*0.9:raise RuntimeError(f"Coverage too low: {current_text}/{len(current_ids)}. Kept previous index.")
         db.execute("INSERT INTO pages(pages) VALUES('optimize')"); db.commit()
         assert db.execute("PRAGMA quick_check").fetchone()[0]=="ok"
-        print(f"Coverage: {total_text}/{len(ids)}; failures: {errors}",flush=True)
+        print(f"Coverage: {current_text}/{len(current_ids)} current; {total_text}/{len(ids)} including retained versions; blank pages: {blank_total}; unrecognized pages: {unreadable_total}; failures: {errors}",flush=True)
         db.close()
         if new.stat().st_size>MAX_DB:raise RuntimeError("DB exceeds client limit")
         packed=t/"index.sqlite.gz"
@@ -252,9 +297,16 @@ def test():
     assert stem("пневмония")==stem("пневмонии")
     db=sqlite3.connect(":memory:");init(db)
     text="Профилактика тромбозов и пневмонии"
-    db.execute("INSERT INTO documents VALUES('123_1','hash',5,1)")
+    db.execute("INSERT INTO documents VALUES('123_1','hash',5,1,2,2)")
     db.execute("INSERT INTO pages VALUES(?,?,?,?)",("123_1",4,text,terms(text)))
     assert db.execute("SELECT doc_id,page FROM pages WHERE pages MATCH ?",(f'"{stem("тромбоз")}" AND "{stem("пневмония")}"',)).fetchone()==("123_1",4)
+    assert db.execute("SELECT page_count=text_pages+blank_pages+unreadable_pages FROM documents").fetchone()==(1,)
+    assert words("Лактат, лактата, лактатом") == 3
+    from PIL import Image
+    white=Image.new("RGB",(30,30),"white")
+    assert is_blank(white)
+    white.putpixel((15,15),(0,0,0))
+    assert not is_blank(white)
     # Simulate transient read/write failures without live credentials.
     from unittest.mock import patch
     with tempfile.TemporaryDirectory() as tmp:
