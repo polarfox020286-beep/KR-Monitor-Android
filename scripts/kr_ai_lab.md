@@ -1,0 +1,6 @@
+# AI comparison experiment (v1.7)
+- Standard public repo Ubuntu CPU runner only; no external inference API, no paid runner, no Yandex Disk writes, no secrets.
+- Model: official YandexGPT 5 Lite 8B Q4_K_M, SHA256 pinned. [License](https://huggingface.co/yandex/YandexGPT-5-Lite-8B-instruct-GGUF/blob/main/LICENSE); review the terms (including monthly output-token threshold) before production.
+- Compare exact revision IDs from same base. Retain source PDF SHA256, coverage, model identifier and SHA256, timestamp and page evidence. Any missing extraction, partial/oversized inference, uncertain semantic equivalence, or model output must not be interpreted as verified clinical guidance.
+- CI tests a synthetic nonmedical pair first; real archived PDF pairs and clinician review are subsequent acceptance gates. The synthetic artifact must never be shown in app.
+- Next: use catalog history to enqueue pairs once, fetch exact archived PDFs, improve alignment / extraction / chunking on real pairs; review source evidence for numeric values, negation, indications, contraindications and direction of changes. Persist only approved summaries under immutable version-pair keys (existing Disk free capacity), download/cache in Android and retain history. Do not enable production until free resource and accuracy tests pass.
