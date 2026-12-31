@@ -111,6 +111,14 @@ jobs:
           script: |
             set -eu
 
+            adb wait-for-device
+            for i in $(seq 1 60); do
+              if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; then break; fi
+              sleep 2
+            done
+            test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
             adb shell wm size ${{ matrix.width }}x${{ matrix.height }}
             adb shell wm density 160
             adb shell settings put system font_scale ${{ matrix.font_scale }}
@@ -122,6 +130,9 @@ jobs:
             adb shell settings get system font_scale
 
             gradle :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace
+            adb wait-for-device
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             adb shell am instrument -w -r -e class ru.krmonitor.app.NavigationSmokeTest,ru.krmonitor.app.FullTextUiTest,ru.krmonitor.app.PdfOutlineUiTest,ru.krmonitor.app.RevisionCompareUiTest ru.krmonitor.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/ui-result.txt"
