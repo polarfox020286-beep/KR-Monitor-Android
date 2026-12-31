@@ -11,13 +11,15 @@ import urllib.request
 from pathlib import Path
 
 MODEL = "yandex/YandexGPT-5-Lite-8B-instruct-GGUF:Q4_K_M"
-PROMPT = "kr-summary-v2"
+PROMPT = "kr-summary-v3"
 MAX_PDF = 100 * 1024 * 1024
 MAX_CHARS = 10000
 MAX_BLOCKS = 40
 MAX_SIDE_CHARS = 3600
 CONTEXT_WORDS = 18
 JOIN_WORDS = 24
+MAX_SUMMARY_CLAIMS = 6
+MAX_SUMMARY_CHARS = 3800
 
 def version(cid):
     if not re.fullmatch(r"[0-9]+_[0-9]+", cid):
@@ -166,18 +168,24 @@ def groups(changes):
     if current:
         batches.append(current)
     if len(batches) > MAX_BLOCKS:
-        raise ValueError("Comparison exceeds trial compute budget; no partial summary")
+        raise ValueError(f"Comparison requires {len(batches)} batches, limit={MAX_BLOCKS}; no partial summary")
     return batches
 
 def infer(system, payload, tokens=1200):
     extracting = bool(payload and "before" in payload[0])
-    claim = {"type":"object","properties":{"text":{"type":"string"},
-             "ids":{"type":"array","items":{"type":"string"}}},
-             "required":["text","ids"],"additionalProperties":False}
-    schema = ({"type":"object","properties":{"claims":{"type":"array","items":claim}},
-               "required":["claims"],"additionalProperties":False} if extracting else
-              {"type":"object","properties":{"summary":{"type":"string"}},
-               "required":["summary"],"additionalProperties":False})
+    if extracting:
+        allowed=[x["id"] for x in payload]
+        claim={"type":"object","properties":{"text":{"type":"string"},
+               "ids":{"type":"array","items":{"type":"string","enum":allowed}}},
+               "required":["text","ids"],"additionalProperties":False}
+        schema={"type":"object","properties":{"claims":{"type":"array","items":claim}},
+                "required":["claims"],"additionalProperties":False}
+    else:
+        allowed=[x["claim_id"] for x in payload]
+        schema={"type":"object","properties":{"selected":{"type":"array",
+                "items":{"type":"string","enum":allowed},"minItems":1,
+                "maxItems":MAX_SUMMARY_CLAIMS}},"required":["selected"],"additionalProperties":False}
+        tokens=min(tokens,256)
     data = json.dumps({"messages":[{"role":"system","content":system},
                          {"role":"user","content":json.dumps(payload,ensure_ascii=False)}],
                        "temperature":0.0,"max_tokens":tokens,"stream":False,
@@ -204,7 +212,9 @@ SYSTEM = """Ты редактор сравнения клинических до
 Сравни только переданные фрагменты старой и новой редакций. Не используй внешние знания.
 Не додумывай клинический смысл, направления изменений, дозы, сроки или рекомендации.
 Не путай что было и что стало. Отличай изменение оформления от изменения смысла.
-Пиши по-русски кратко. Для каждого существенного утверждения укажи ID исходного различия.
+Пиши по-русски кратко, полными самостоятельными предложениями: каждое утверждение должно быть понятно отдельно.
+Для каждого существенного утверждения укажи ID исходного различия только в массиве ids.
+Не вставляй обозначения D1, ссылки, номера страниц или Markdown в поле text.
 Верни только JSON: {"claims":[{"text":"...","ids":["D1"]}]}.
 Если существенных различий в блоке не видно, верни {"claims":[]}.
 Для word_context changed_token_range содержит изменённые позиции в документе; token_range — диапазон всего переданного текста. Позиции начинаются с нуля, конец не включён. Остальное — контекст.
@@ -213,32 +223,72 @@ SYSTEM = """Ты редактор сравнения клинических до
 Если точную пару установить нельзя, не делай клиническое утверждение.
 Не делай вывод о документе целиком из одного блока."""
 
+INLINE_REF=re.compile(r"\[(D\d+)\]")
+ANY_REF=re.compile(r"(?<![A-Za-z0-9])D\d+(?![A-Za-z0-9])")
+
 def claims_checked(result, allowed):
-    claims = result.get("claims")
-    if not isinstance(claims, list) or len(claims) > 30:
+    claims=result.get("claims")
+    if not isinstance(claims,list) or len(claims)>30:
         raise ValueError("Invalid claims")
+    checked=[]
     for x in claims:
-        if not isinstance(x, dict) or set(x) != {"text","ids"} or not isinstance(x["text"], str) or not 1 <= len(x["text"]) <= 900:
+        if not isinstance(x,dict) or set(x)!={"text","ids"} or not isinstance(x["text"],str) or not 1<=len(x["text"])<=900:
             raise ValueError("Invalid claim text")
-        if not isinstance(x["ids"], list) or not x["ids"] or any(not isinstance(i,str) or i not in allowed for i in x["ids"]):
+        ids=x["ids"]
+        if not isinstance(ids,list) or not ids or any(not isinstance(i,str) or i not in allowed for i in ids):
             raise ValueError("Unknown evidence ID")
-    return claims
+        # A redundant inline reference is removed only if it agrees with the
+        # structured reference. Unknown or contradictory references are rejected.
+        if not set(ANY_REF.findall(x["text"]))<=set(ids):
+            raise ValueError("Conflicting inline source ID")
+        text=INLINE_REF.sub("",x["text"])
+        text=" ".join(text.split())
+        text=re.sub(r"\s+([.,;!?])",r"\1",text)
+        if ANY_REF.search(text) or not text:
+            raise ValueError("Unstructured source reference")
+        checked.append({"text":text,"ids":list(dict.fromkeys(ids))})
+    return checked
 
-SYNTHESIS = """Составь единую связную выжимку на русском в 1–3 абзацах (без списков)
-из переданных утверждений. Сначала клинически значимые изменения, затем прочие.
-Не добавляй фактов и не меняй значения, направление изменений, условия и ограничения.
-Не делай выводов на основе отсутствующих сведений.
-После каждого утверждения поставь исходные ссылки [D1] и т.п.
-Верни только JSON: {"summary":"..."}."""
+SELECTION="""Выбери самые важные утверждения об изменениях клинического документа.
+Сначала изменения диагностики, лечения, показаний, противопоказаний, доз, сроков и критериев.
+Затем изменения структуры, если существенных клинических изменений мало.
+Не переписывай, не объединяй и не дополняй утверждения.
+Верни только JSON с идентификаторами claim_id в порядке важности:
+{"selected":["C1","C2"]}. Выбери от одного до шести разных идентификаторов из входа."""
 
-def synthesize(items, model):
-    result=model(SYNTHESIS,items)
-    summary=result.get("summary","")
-    refs=set(re.findall(r"\[(D\d+)\]",summary)) if isinstance(summary,str) else set()
-    allowed={i for x in items for i in x["ids"]}
-    if not isinstance(summary,str) or not 10<=len(summary)<=4000 or not refs or not refs<=allowed:
-        raise ValueError("Invalid synthesis or evidence links")
-    return summary,sorted(refs,key=lambda x:int(x[1:]))
+def selected_checked(result,items):
+    allowed={x["claim_id"]:x for x in items}
+    selected=result.get("selected")
+    if (not isinstance(selected,list) or not 1<=len(selected)<=MAX_SUMMARY_CLAIMS or
+        any(not isinstance(i,str) or i not in allowed for i in selected) or
+        len(set(selected))!=len(selected)):
+        raise ValueError("Invalid selection: unknown, duplicate or absent claim IDs")
+    return [allowed[i] for i in selected]
+
+def select_batch(items, model):
+    if len(items)<=MAX_SUMMARY_CLAIMS:
+        return items
+    # Grammar constrains output to known claim IDs; explicit retry is bounded.
+    for attempt in range(2):
+        try:return selected_checked(model(SELECTION,items),items)
+        except (ValueError,TypeError,KeyError) as exc:
+            last=exc
+    raise ValueError("Model did not return valid claim selection") from last
+
+def format_summary(items):
+    sections=[];texts=[];nchars=0
+    for item in items:
+        text=item["text"].strip()
+        if text[-1] not in ".!?":text+="."
+        refs=" ".join("["+i+"]" for i in item["ids"])
+        rendered=text+" "+refs
+        if nchars+len(rendered)+1>MAX_SUMMARY_CHARS:
+            continue
+        sections.append({"claim_id":item["claim_id"],"text":text,"ids":item["ids"]})
+        texts.append(rendered);nchars+=len(rendered)+1
+        if len(sections)>=MAX_SUMMARY_CLAIMS:break
+    if not sections:raise ValueError("No claim fits summary budget")
+    return " ".join(texts),sections
 
 def claim_batches(items):
     batches=[];current=[]
@@ -264,29 +314,30 @@ def draft(a,b, model=infer):
             raise RuntimeError(f"Extraction failed at batch {n}/{len(batches)}") from exc
         claims+=extracted
         print(f"Batch {n}/{len(batches)}: evidence={len(batch)}, claims={len(extracted)}",flush=True)
+    sections=[]
+    claims=[{"claim_id":"C"+str(n),**c} for n,c in enumerate(claims,1)]
     if not changes:
         summary="Различий в извлечённом тексте не обнаружено."
     elif not claims:
         summary="При автоматическом анализе существенные текстовые изменения не выделены; требуется проверка."
     else:
-        # Hierarchical synthesis preserves every intermediate claim in the
-        # review record, while only the most important facts enter the overview.
+        # Never ask the model to invent or restate a clinical fact at synthesis.
+        # Rank existing claims in batches; format original text and references
+        # deterministically. Keep all extracted claims for clinical review.
         level=claims
         for depth in range(6):
             parts=claim_batches(level)
             if len(parts)==1:
-                summary,_=synthesize(parts[0],model)
+                selected=select_batch(parts[0],model)
+                summary,sections=format_summary(selected)
                 break
-            reduced=[]
-            for items in parts:
-                text,refs=synthesize(items,model)
-                reduced.append({"text":text,"ids":refs})
-            if len(json.dumps(reduced,ensure_ascii=False))>=len(json.dumps(level,ensure_ascii=False)):
-                raise ValueError("Synthesis did not reduce input; no partial summary")
+            reduced=[c for items in parts for c in select_batch(items,model)]
+            if len(reduced)>=len(level):
+                raise ValueError("Selection hierarchy did not reduce input; no partial summary")
             level=reduced
         else:
-            raise ValueError("Synthesis hierarchy exceeded budget")
-    return summary,changes,claims
+            raise ValueError("Selection hierarchy exceeded budget")
+    return summary,changes,claims,sections
 
 def record(old,new,afile,bfile,dest,model=infer,model_sha=None):
     key = pair(old,new)
@@ -295,11 +346,11 @@ def record(old,new,afile,bfile,dest,model=infer,model_sha=None):
     ah,bh = sha(afile),sha(bfile)
     if ah == bh:
         raise ValueError("Identical PDF bytes for distinct IDs")
-    summary,changes,claims = draft(a,b,model)
-    result = {"schema":2,"status":"review_required","pair":key,"old_id":old,"new_id":new,
+    summary,changes,claims,sections = draft(a,b,model)
+    result = {"schema":3,"status":"review_required","pair":key,"old_id":old,"new_id":new,
               "old_sha256":ah,"new_sha256":bh,"model":MODEL,"model_sha256":model_sha,
               "prompt":PROMPT,"generated_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),
-              "coverage":{"old":am,"new":bm},"summary":summary,
+              "coverage":{"old":am,"new":bm},"summary":summary,"summary_sections":sections,
               "evidence":[{"id":x["id"],"old_pages":x["before"]["pages"],"new_pages":x["after"]["pages"],
                            "alignment":x["alignment"],
                            "old_token_range":x["before"].get("token_range"),
@@ -308,7 +359,7 @@ def record(old,new,afile,bfile,dest,model=infer,model_sha=None):
                            "new_changed_token_range":x["after"].get("changed_token_range")} for x in changes],
               "claims":claims,
               "limitations":{"unmatched_fragments":sum(x["alignment"]=="unmatched_fragment" for x in changes),
-                             "summary_is_selective":True,"clinical_review_required":True}}
+                             "summary_is_selective":True,"clinical_review_required":True,"deterministic_source_links":True}}
     dest = Path(dest)
     dest.mkdir(parents=True,exist_ok=True)
     file=dest/(key+"__"+ah[:16]+"__"+bh[:16]+".json")
