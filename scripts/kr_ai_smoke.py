@@ -28,6 +28,13 @@ with tempfile.TemporaryDirectory() as folder:
     report=record("999999_1","999999_2",old,new,"ai-smoke-output",model_sha=os.environ["MODEL_SHA"])
     result=json.loads(report.read_text())
     assert result["status"]=="review_required"
+    assert result["schema"]==3
+    known={x["id"] for x in result["evidence"]}
+    assert result["summary_sections"]
+    for section in result["summary_sections"]:
+        assert section["ids"] and set(section["ids"])<=known
+        assert "[" not in section["text"]
+        assert all("["+i+"]" in result["summary"] for i in section["ids"])
     print("Elapsed seconds:",round(time.monotonic()-started,1),flush=True)
     print("Synthetic test only, not medical guidance:",result["summary"],flush=True)
     print("Evidence:",json.dumps(result["evidence"],ensure_ascii=False),flush=True)
