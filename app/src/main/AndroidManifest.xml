@@ -27,6 +27,7 @@
             android:exported="true"/>
 
         <activity android:name=".FullTextActivity" android:exported="false"/>
+        <activity android:name=".RevisionCompareActivity" android:exported="false"/>
 
         <activity
             android:name=".PdfViewerActivity"

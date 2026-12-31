@@ -189,6 +189,18 @@ public class DbHelper extends SQLiteOpenHelper {
         getWritableDatabase().insertWithOnConflict("changes",null,v,SQLiteDatabase.CONFLICT_IGNORE);
     }
 
+    public ChangeEvent previousRevision(String baseId,String currentId) {
+        try(Cursor c=getReadableDatabase().query("changes",null,
+                "base_id=? AND new_id=? AND event_type=? AND old_id IS NOT NULL",
+                new String[]{baseId,currentId,"UPDATED"},null,null,"id DESC","1")) {
+            if(c.moveToNext())return new ChangeEvent("UPDATED",baseId,
+                c.getString(c.getColumnIndexOrThrow("old_id")),currentId,
+                c.getString(c.getColumnIndexOrThrow("title")),
+                c.getString(c.getColumnIndexOrThrow("changed_at")));
+        }
+        return null;
+    }
+
     public List<ChangeEvent> recentChanges(int limit) {
         return recentChangesWithinHours(Integer.MAX_VALUE,limit);
     }

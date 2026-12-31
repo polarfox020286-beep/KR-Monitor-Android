@@ -121,7 +121,10 @@ public final class PdfManager {
 
     // Package-private seam for exercising the actual failed-primary path in tests.
     static boolean downloadFromSources(Context c,Recommendation r,String official) {
-        File dest=file(c,r);
+        return downloadTo(r,official,file(c,r));
+    }
+
+    private static boolean downloadTo(Recommendation r,String official,File dest) {
         if(isPdf(dest)) return true;
         if(!r.id.matches("[0-9]+_[0-9]+")) return false;
         File tmp=null;
@@ -156,6 +159,26 @@ public final class PdfManager {
             if(tmp!=null && tmp.exists()) tmp.delete();
         }
     }
+    static File archivedRevision(Context c,String id) {
+        if(id==null||!id.matches("[0-9]+_[0-9]+"))return null;
+        File exact=new File(archiveDir(c),"KR"+id+".pdf");
+        if(isPdf(exact))return exact;
+        File[] files=archiveDir(c).listFiles();
+        if(files!=null)for(File f:files)if(f.getName().matches("KR"+id+"_[0-9]+\\.pdf")&&isPdf(f))return f;
+        File local=new File(pdfDir(c),"KR"+id+".pdf");
+        return isPdf(local)?local:null;
+    }
+
+    static File getArchivedRevision(Context c,String id,String title) {
+        File local=archivedRevision(c,id);
+        if(local!=null)return local;
+        if(id==null||!id.matches("[0-9]+_[0-9]+"))return null;
+        Recommendation old=new Recommendation(id.substring(0,id.indexOf('_')),id,title,"KR"+id+".pdf");
+        File dest=new File(archiveDir(c),old.filename);
+        // Historical revision: use the version-specific verified backup, never substitute latest PDF.
+        return downloadTo(old,null,dest)?dest:null;
+    }
+
     public static void open(Context c,Recommendation r) { open(c,r,-1); }
     public static void open(Context c,Recommendation r,int page) {
         File f=file(c,r);

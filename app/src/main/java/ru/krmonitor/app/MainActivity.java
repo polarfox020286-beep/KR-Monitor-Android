@@ -1201,6 +1201,14 @@ public class MainActivity extends Activity {
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setLineSpacing(dp(1),1f);
         row.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        if(!isNew && e.oldId!=null){
+            Recommendation current=db.getByBase(e.baseId);
+            if(current!=null&&current.id.equals(e.newId)){
+                title.setText(value+"  ›");
+                row.setContentDescription(e.title+": сравнить редакции");
+                row.setOnClickListener(v->RevisionCompareActivity.open(this,current,e));
+            }
+        }
         return row;
     }
 
@@ -2675,6 +2683,13 @@ public class MainActivity extends Activity {
         body.addView(share,new LinearLayout.LayoutParams(-1,-2));
         ((LinearLayout.LayoutParams)share.getLayoutParams()).bottomMargin=dp(8);
         share.setOnClickListener(v -> {dialog.dismiss(); ShareRecommendation.show(this,r);});
+        DbHelper.ChangeEvent previous=db.previousRevision(r.baseId,r.id);
+        if(previous!=null){
+            TextView compare=dialogAction("Сравнить с предыдущей редакцией",true);
+            body.addView(compare,new LinearLayout.LayoutParams(-1,-2));
+            ((LinearLayout.LayoutParams)compare.getLayoutParams()).bottomMargin=dp(8);
+            compare.setOnClickListener(v->{dialog.dismiss();RevisionCompareActivity.open(this,r,previous);});
+        }
         TextView move=dialogAction("Переместить в другой профиль",true);
         body.addView(move,new LinearLayout.LayoutParams(-1,-2));
         ((LinearLayout.LayoutParams)move.getLayoutParams()).setMargins(0,0,0,dp(dense?5:8));

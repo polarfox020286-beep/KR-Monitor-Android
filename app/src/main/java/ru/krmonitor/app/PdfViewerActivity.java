@@ -70,6 +70,7 @@ public class PdfViewerActivity extends Activity {
     private String title="";
     private String filename="";
     private String recId="";
+    private boolean historical;
 
     private int dp(int v){ return (int)(v*getResources().getDisplayMetrics().density+0.5f); }
 
@@ -121,9 +122,10 @@ public class PdfViewerActivity extends Activity {
         title=safe(intent.getStringExtra("title"));
         filename=safe(intent.getStringExtra("filename"));
         recId=safe(intent.getStringExtra("rec_id"));
+        historical=intent.getBooleanExtra("historical_pdf",false);
 
         DbHelper db=new DbHelper(this);
-        recommendation=db.getByBase(baseId);
+        recommendation=historical?null:db.getByBase(baseId);
         if(recommendation==null && !filename.isEmpty()) {
             recommendation=new Recommendation(baseId,recId,title,filename,"");
         }
@@ -131,7 +133,7 @@ public class PdfViewerActivity extends Activity {
             if(title.isEmpty()) title=recommendation.title;
             if(filename.isEmpty()) filename=recommendation.filename;
             if(recId.isEmpty()) recId=recommendation.id;
-            db.markViewed(recommendation.baseId);
+            if(!historical)db.markViewed(recommendation.baseId);
         }
         db.close();
 
@@ -141,7 +143,9 @@ public class PdfViewerActivity extends Activity {
             return;
         }
 
-        pdfFile=new File(PdfManager.pdfDir(this),filename);
+        boolean archived=intent.getBooleanExtra("archive_pdf",false);
+        if(!filename.equals(new File(filename).getName())){finish();return;}
+        pdfFile=new File(archived?PdfManager.archiveDir(this):PdfManager.pdfDir(this),filename);
         if(!PdfManager.isPdf(pdfFile)) {
             Toast.makeText(this,"PDF не найден или повреждён",Toast.LENGTH_LONG).show();
             finish();
@@ -777,7 +781,7 @@ public class PdfViewerActivity extends Activity {
     }
 
     private String pageKey() {
-        return "page_"+baseId;
+        return "page_"+(historical?recId:baseId);
     }
 
     private void showPagePicker() {
@@ -937,8 +941,10 @@ public class PdfViewerActivity extends Activity {
         menu.getMenu().add("Оглавление");
         menu.getMenu().add("Перейти к странице");
         menu.getMenu().add("На первую страницу");
-        menu.getMenu().add("Открыть другим приложением");
-        menu.getMenu().add("Поделиться КР");
+        if(!historical){
+            menu.getMenu().add("Открыть другим приложением");
+            menu.getMenu().add("Поделиться КР");
+        }
         menu.setOnMenuItemClickListener(item -> {
             if("Поделиться КР".contentEquals(item.getTitle())) { ShareRecommendation.show(this,recommendation); return true; }
             String label=item.getTitle().toString();
