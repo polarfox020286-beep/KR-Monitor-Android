@@ -69,7 +69,7 @@ jobs:
           python scripts/kr_revision_fetch.py 763_3 "$RUNNER_TEMP/real-pair/new.pdf" --archive-only
           echo "f1d5370d4bdc9d34483c33b6981ec8821173cad044d5c23273b168e4dc9b5dc3  $RUNNER_TEMP/real-pair/old.pdf" | sha256sum -c -
           echo "d6d85c0cb39a70bb6983c90ac1475eeb20a0b55f0c2ed527902eb006c598062b  $RUNNER_TEMP/real-pair/new.pdf" | sha256sum -c -
-      - name: Try real pair on CPU (review draft only)
+      - name: Try real pair with structured provenance (review draft only)
         run: |
           export LD_LIBRARY_PATH="$(dirname "$LLAMA_SERVER"):${LD_LIBRARY_PATH:-}"
           "$LLAMA_SERVER" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port 8089 --ctx-size 8192 --n-gpu-layers 0 --threads "$(nproc)" --parallel 1 > "$RUNNER_TEMP/llama-real.log" 2>&1 &
