@@ -12,7 +12,7 @@ on:
           - fast
           - extended
   push:
-    branches: [ main, v1.3-fulltext ]
+    branches: [ main, v1.3-fulltext, v1.3.1-search ]
     paths:
       - 'app/src/main/**'
       - 'app/src/androidTest/**'

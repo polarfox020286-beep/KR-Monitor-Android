@@ -36,11 +36,11 @@ public final class FullTextActivity extends Activity {
     private String resultQuery="",indexWarning="",activeGroupId="",restoreGroupId="";
     private Coverage currentCoverage;
     static final class Hit{
-        Recommendation rec;int page;String excerpt,hash;
-        Hit(Recommendation r,int p,String t,String h){rec=r;page=p;excerpt=t;hash=h;}
+        Recommendation rec;int page;String excerpt,hash,matchedQuery;
+        Hit(Recommendation r,int p,String t,String h,String q){rec=r;page=p;excerpt=t;hash=h;matchedQuery=q;}
     }
     static final class Group{
-        final Recommendation rec;final Hit preview;int pages;
+        final Recommendation rec;final Hit preview;int pages,directPages;
         Group(Recommendation r,Hit h){rec=r;preview=h;}
     }
     static final class Coverage{
@@ -230,32 +230,48 @@ public final class FullTextActivity extends Activity {
     }
     private void search(){
         if(!FullTextIndex.available(this))return;
-        final String q=query.getText().toString().trim(),match=RussianSearch.match(q);int request=++generation;
-        if(match.isEmpty()){groups.clear();resultQuery="";list.setAdapter(new GroupAdapter());resultStatus.setVisibility(View.GONE);coverage();return;}
+        final String q=query.getText().toString().trim();final List<FullTextQuery.Variant> variants=FullTextQuery.variants(q);int request=++generation;
+        resultStatus.setOnClickListener(null);resultStatus.setClickable(false);
+        if(variants.isEmpty()){groups.clear();resultQuery="";list.setAdapter(new GroupAdapter());resultStatus.setVisibility(View.GONE);coverage();return;}
         ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(query.getWindowToken(),0);query.clearFocus();
         final String filter=profileIndex==0?null:filters.get(profileIndex);
         resultStatus.setVisibility(View.VISIBLE);resultStatus.setText("Поиск…");resultStatus.setTextColor(MUTED);
         FullTextIndex.WORK.execute(()->{
-            LinkedHashMap<String,Group> found=new LinkedHashMap<>();Coverage covered=null;String error="";int pages=0;
+            LinkedHashMap<String,Group> found=new LinkedHashMap<>();Coverage covered=null;String error="";int pages=0,expandedPages=0;
+            Map<String,Set<Integer>> seen=new HashMap<>();
             try(SQLiteDatabase db=FullTextIndex.open(this)){
                 covered=coverageData(db);
-                try(Cursor c=db.rawQuery("SELECT pages.doc_id,pages.page,pages.body,documents.hash FROM pages JOIN documents ON documents.id=pages.doc_id WHERE pages MATCH ? ORDER BY pages.doc_id,pages.page",new String[]{match})){
-                    while(c.moveToNext()){
-                        Recommendation r=catalog.get(c.getString(0));
-                        if(r==null||filter!=null&&!profiles.get(r.id).contains(filter))continue;
-                        Group group=found.get(r.id);
-                        if(group==null){group=new Group(r,new Hit(r,c.getInt(1),RussianSearch.excerpt(c.getString(2),q,36,110),c.getString(3)));found.put(r.id,group);}
-                        group.pages++;pages++;
+                for(int v=0;v<variants.size();v++){
+                    FullTextQuery.Variant variant=variants.get(v);
+                    try(Cursor c=db.rawQuery("SELECT pages.doc_id,pages.page,pages.body,documents.hash FROM pages JOIN documents ON documents.id=pages.doc_id WHERE pages MATCH ? ORDER BY pages.doc_id,pages.page",new String[]{variant.match})){
+                        while(c.moveToNext()){
+                            Recommendation r=catalog.get(c.getString(0));
+                            if(r==null||filter!=null&&!profiles.get(r.id).contains(filter))continue;
+                            int page=c.getInt(1);
+                            if(!seen.computeIfAbsent(r.id,k->new HashSet<>()).add(page))continue;
+                            Group group=found.get(r.id);
+                            if(group==null){group=new Group(r,new Hit(r,page,RussianSearch.excerpt(c.getString(2),variant.text,36,110),c.getString(3),variant.text));found.put(r.id,group);}
+                            group.pages++;pages++;
+                            if(v==0)group.directPages++;else expandedPages++;
+                        }
                     }
                 }
             }catch(Exception e){error="Не удалось выполнить поиск. Попробуйте обновить индекс.";found.clear();}
-            ArrayList<Group> sorted=new ArrayList<>(found.values());sorted.sort((a,b)->{int cmp=Integer.compare(b.pages,a.pages);return cmp!=0?cmp:a.rec.title.compareToIgnoreCase(b.rec.title);});
-            final Coverage c=covered;final int n=pages;final String message=error;
+            ArrayList<Group> sorted=new ArrayList<>(found.values());sorted.sort((a,b)->{int direct=Boolean.compare(b.directPages>0,a.directPages>0);if(direct!=0)return direct;int cmp=Integer.compare(b.pages,a.pages);return cmp!=0?cmp:a.rec.title.compareToIgnoreCase(b.rec.title);});
+            final Coverage c=covered;final int n=pages,expanded=expandedPages;final String message=error;
             runOnUiThread(()->{
                 if(!alive()||request!=generation)return;
                 setCoverage(c);groups.clear();groups.addAll(sorted);resultQuery=q;list.setAdapter(new GroupAdapter());
                 resultStatus.setTextColor(message.isEmpty()?TEXT:WARN);
-                resultStatus.setText(!message.isEmpty()?message:groups.isEmpty()?"Ничего не найдено":"Найдено: "+groups.size()+" КР · "+n+" стр.");
+                resultStatus.setText(!message.isEmpty()?message:groups.isEmpty()?"Ничего не найдено":"Найдено: "+groups.size()+" КР · "+n+" стр."+ (expanded>0?"\nУчтены сокращения и синонимы":""));
+                if(message.isEmpty()&&groups.isEmpty()){
+                    String suggested=FullTextQuery.suggest(q);
+                    if(!suggested.isEmpty()){
+                        resultStatus.setText("Ничего не найдено. Искать «"+suggested+"»?");
+                        resultStatus.setTextColor(BLUE);
+                        resultStatus.setOnClickListener(v->{if(!query.getText().toString().trim().equals(q))return;query.setText(suggested);search();});
+                    }
+                }
                 if(restorePosition>0||restoreOffset!=0){list.setSelectionFromTop(Math.min(restorePosition,Math.max(0,groups.size()-1)),restoreOffset);restorePosition=0;restoreOffset=0;}
                 if(!restoreGroupId.isEmpty()){String id=restoreGroupId;restoreGroupId="";for(Group group:groups)if(group.rec.id.equals(id)){choose(group);break;}}
             });
@@ -282,21 +298,29 @@ public final class FullTextActivity extends Activity {
             Group g=groups.get(pos);LinearLayout outer=card(),box=innerCard();outer.addView(box,new LinearLayout.LayoutParams(-1,-2));
             TextView title=label(g.rec.title,16,DARK,true);box.addView(title);
             TextView meta=label(g.pages==1?"Найдено на 1 странице":"Найдено на "+g.pages+" стр.",12,MUTED,false);box.addView(meta,lp(-1,-2,4));
-            TextView excerpt=label("",14,TEXT,false);excerpt.setText(highlight(g.preview.excerpt,resultQuery));excerpt.setMaxLines(3);excerpt.setEllipsize(TextUtils.TruncateAt.END);box.addView(excerpt,lp(-1,-2,6));
+            TextView excerpt=label("",14,TEXT,false);excerpt.setText(highlight(g.preview.excerpt,g.preview.matchedQuery));excerpt.setMaxLines(3);excerpt.setEllipsize(TextUtils.TruncateAt.END);box.addView(excerpt,lp(-1,-2,6));
             TextView action=label(g.pages==1?"Открыть стр. "+(g.preview.page+1)+"  ›":"Показать найденные страницы  ›",13,BLUE,true);box.addView(action,lp(-1,-2,8));
             return outer;
         }
     }
     private void choose(Group group){
         if(group.pages==1){openHit(group.preview);return;}
-        final String q=resultQuery,match=RussianSearch.match(q);
+        final String q=resultQuery;final List<FullTextQuery.Variant> variants=FullTextQuery.variants(q);
         activeGroupId=group.rec.id;
         ProgressDialog p=new ProgressDialog(this);p.setMessage("Подбираю страницы…");p.setCancelable(false);p.show();
         FullTextIndex.WORK.execute(()->{
             ArrayList<Hit> pages=new ArrayList<>();
-            try(SQLiteDatabase db=FullTextIndex.open(this);Cursor c=db.rawQuery("SELECT pages.page,pages.body,documents.hash FROM pages JOIN documents ON documents.id=pages.doc_id WHERE pages MATCH ? AND pages.doc_id=? ORDER BY pages.page",new String[]{match,group.rec.id})){
-                while(c.moveToNext())pages.add(new Hit(group.rec,c.getInt(0),RussianSearch.excerpt(c.getString(1),q,42,170),c.getString(2)));
-            }catch(Exception ignored){}
+            try(SQLiteDatabase db=FullTextIndex.open(this)){
+                Set<Integer> seen=new HashSet<>();
+                for(FullTextQuery.Variant variant:variants){
+                    try(Cursor c=db.rawQuery("SELECT pages.page,pages.body,documents.hash FROM pages JOIN documents ON documents.id=pages.doc_id WHERE pages MATCH ? AND pages.doc_id=? ORDER BY pages.page",new String[]{variant.match,group.rec.id})){
+                        while(c.moveToNext()){
+                            int page=c.getInt(0);
+                            if(seen.add(page))pages.add(new Hit(group.rec,page,RussianSearch.excerpt(c.getString(1),variant.text,42,170),c.getString(2),variant.text));
+                        }
+                    }
+                }
+            }catch(Exception ignored){pages.clear();}
             runOnUiThread(()->{
                 if(!alive())return;p.dismiss();
                 if(pages.isEmpty()){activeGroupId="";Toast.makeText(this,"Не удалось получить страницы",Toast.LENGTH_SHORT).show();return;}
@@ -306,7 +330,7 @@ public final class FullTextActivity extends Activity {
                     public View getView(int i,View v,android.view.ViewGroup parent){
                         Hit hit=pages.get(i);LinearLayout box=column();box.setPadding(dp(17),dp(10),dp(17),dp(10));
                         box.addView(label("Страница "+(hit.page+1)+"  ›",15,BLUE,true));
-                        TextView text=label("",14,TEXT,false);text.setText(highlight(hit.excerpt,q));box.addView(text,lp(-1,-2,5));return box;
+                        TextView text=label("",14,TEXT,false);text.setText(highlight(hit.excerpt,hit.matchedQuery));box.addView(text,lp(-1,-2,5));return box;
                     }
                 });
                 AlertDialog dialog=new AlertDialog.Builder(this).setTitle(group.rec.title).setView(rows).setNegativeButton("Закрыть",null).create();

@@ -72,7 +72,10 @@ public class FullTextUiTest {
                 for(int i=0;i<2;i++){
                     String id=all.get(i).id;
                     f.execSQL("INSERT INTO documents VALUES(?,?,?,?,?,?)",new Object[]{id,"demo",2,i==0?2:1,i==0?0:1,0});
-                    for(int p=0;p<(i==0?2:1);p++)f.execSQL("INSERT INTO pages VALUES(?,?,?,?)",new Object[]{id,p,"Уровень лактата повышен.", "уровен лактат повышен"});
+                    for(int p=0;p<(i==0?2:1);p++){
+                        String body="Уровень лактата повышен. "+(i==0?"Тромбоэмболия легочной артерии.":"ТЭЛА.");
+                        f.execSQL("INSERT INTO pages VALUES(?,?,?,?)",new Object[]{id,p,body,String.join(" ",RussianSearch.terms(body))});
+                    }
                 }
             }
             ctx.getSharedPreferences("fulltext",0).edit().putLong("checked",System.currentTimeMillis()).commit();
@@ -85,6 +88,25 @@ public class FullTextUiTest {
                 assertNotNull(device.wait(Until.findObject(By.text("Найдено: 2 КР · 3 стр.")),15000));
                 sc.onActivity(a->{android.widget.ListView l=findList(a.getWindow().getDecorView());assertNotNull(l);l.performItemClick(l.getChildAt(0),0,0);});
                 assertNotNull(device.wait(Until.findObject(By.textContains("Страница 1")),15000));
+            }
+            Intent alias=new Intent(ctx,FullTextActivity.class).putExtra("query","ТЭЛА");
+            try(ActivityScenario<FullTextActivity> sc=ActivityScenario.launch(alias)){
+                assertNotNull(device.wait(Until.findObject(By.textContains("Найдено: 2 КР · 3 стр.")),15000));
+                assertNotNull(device.wait(Until.findObject(By.textContains("Учтены сокращения и синонимы")),15000));
+                sc.onActivity(a->{
+                    android.widget.ListView l=findList(a.getWindow().getDecorView());
+                    assertEquals(2,l.getAdapter().getCount());
+                    FullTextActivity.Group direct=(FullTextActivity.Group)l.getAdapter().getItem(0);
+                    assertEquals(all.get(1).id,direct.rec.id);
+                    assertEquals(1,direct.directPages);
+                    FullTextActivity.Group expanded=(FullTextActivity.Group)l.getAdapter().getItem(1);
+                    assertEquals(2,expanded.pages);
+                    assertTrue(expanded.preview.excerpt.contains("Тромбоэмболия"));
+                });
+            }
+            Intent typo=new Intent(ctx,FullTextActivity.class).putExtra("query","пневмания");
+            try(ActivityScenario<FullTextActivity> sc=ActivityScenario.launch(typo)){
+                assertNotNull(device.wait(Until.findObject(By.textContains("Искать «пневмония»?")),15000));
             }
         }finally{
             index.delete();
