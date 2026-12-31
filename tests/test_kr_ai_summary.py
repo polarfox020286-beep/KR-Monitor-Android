@@ -24,21 +24,36 @@ class TestSummary(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.groups([{"id":"D1","before":{"text":"А"*11000}}])
     def test_not_silently_truncated(self):
-        a=[("А",1)]
-        b=[("Б",1)]
         def fake(prompt,payload):
-            if isinstance(payload[0],dict) and "before" in payload[0]:
-                return {"claims":[{"text":"Изменилось название","ids":["D1"]}]}
-            return {"summary":"Название изменилось [D99]."}
-        with self.assertRaises(ValueError): s.draft(a,b,fake)
+            return {"claims":[{"text":"Изменилось название [D99].","ids":["D1"]}]}
+        with self.assertRaises(RuntimeError): s.draft([("А",1)],[("Б",1)],fake)
     def test_draft(self):
         def fake(prompt,payload):
-            if "before" in payload[0]:
-                return {"claims":[{"text":"Форма А заменена формой Б","ids":["D1"]}]}
-            return {"summary":"Форма А заменена формой Б [D1]."}
-        text, changes, claims=s.draft([("Форма А",2)],[("Форма Б",3)],fake)
+            self.assertIn("before",payload[0])
+            return {"claims":[{"text":"Форма А заменена формой Б","ids":["D1"]}]}
+        text, changes, claims, sections=s.draft([("Форма А",2)],[("Форма Б",3)],fake)
         self.assertIn("[D1]",text)
         self.assertEqual(len(changes),1)
+        self.assertEqual(sections,[{"claim_id":"C1","text":"Форма А заменена формой Б.","ids":["D1"]}])
+    def test_redundant_inline_reference(self):
+        result=s.claims_checked({"claims":[{"text":"Изменено [D1].","ids":["D1"]}]},{"D1"})
+        self.assertEqual(result[0]["text"],"Изменено.")
+    def test_selection_rejects_bad_ids(self):
+        items=[{"claim_id":"C1","text":"А","ids":["D1"]}]
+        for invalid in (["C2"],["C1","C1"],[]):
+            with self.assertRaises(ValueError):s.selected_checked({"selected":invalid},items)
+    def test_selection_retry(self):
+        items=[{"claim_id":f"C{i}","text":f"Утверждение {i}","ids":[f"D{i}"]} for i in range(1,9)]
+        replies=iter([{"selected":["C99"]},{"selected":["C7","C2"]}])
+        selected=s.select_batch(items,lambda *_:next(replies))
+        text,sections=s.format_summary(selected)
+        self.assertEqual(text,"Утверждение 7. [D7] Утверждение 2. [D2]")
+        self.assertEqual([x["claim_id"] for x in sections],["C7","C2"])
+    def test_summary_never_creates_source(self):
+        items=[{"claim_id":"C1","text":"Срок 10 дней заменён на 5 дней","ids":["D3","D5"]}]
+        text,sections=s.format_summary(items)
+        self.assertEqual(text,"Срок 10 дней заменён на 5 дней. [D3] [D5]")
+        self.assertEqual(sections[0]["ids"],["D3","D5"])
     def test_identical_extracted(self):
         def fake(*args): raise AssertionError("Model should not be called")
         self.assertIn("не обнаружено",s.draft([("А",1)],[("А",2)],fake)[0])
