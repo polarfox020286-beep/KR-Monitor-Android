@@ -23,6 +23,8 @@ final class RevisionDiff {
     }
     static final class Result {
         final List<Change> changes=new ArrayList<>(); int total;
+        final RevisionOverview overview;
+        Result(List<PdfSectionDetector.Section> oldSections,List<PdfSectionDetector.Section> newSections){overview=new RevisionOverview(oldSections,newSections);}
     }
     private static final Pattern WORD=Pattern.compile("\\S+");
     static void appendPage(List<Token> out,String text,int page){
@@ -59,10 +61,15 @@ final class RevisionDiff {
         while(i<j&&k<l&&eq(a,j-1,b,l-1)){j--;l--;}
         if(i==j&&k==l)return;
         r.total++;
-        if(r.changes.size()<MAX_CHANGES)r.changes.add(new Change(a,i,j,b,k,l));
+        Change change=new Change(a,i,j,b,k,l);
+        r.overview.accept(change);
+        if(r.changes.size()<MAX_CHANGES)r.changes.add(change);
     }
     static Result compare(List<Token>a,List<Token>b){
-        Result r=new Result();
+        return compare(a,b,Collections.emptyList(),Collections.emptyList());
+    }
+    static Result compare(List<Token>a,List<Token>b,List<PdfSectionDetector.Section> oldSections,List<PdfSectionDetector.Section> newSections){
+        Result r=new Result(oldSections,newSections);
         int i=0,k=0,j=a.size(),l=b.size();
         while(i<j&&k<l&&eq(a,i,b,k)){i++;k++;}
         while(i<j&&k<l&&eq(a,j-1,b,l-1)){j--;l--;}

@@ -66,7 +66,7 @@ public final class RevisionCompareActivity extends Activity {
                 newFile=PdfManager.file(getApplicationContext(),newer);
                 RevisionPdfReader.Text a=RevisionPdfReader.read(oldFile),b=RevisionPdfReader.read(newFile);
                 if(a.tokens.isEmpty()||b.tokens.isEmpty()){error("В одной из редакций нет извлекаемого текста. Сравнение невозможно.");return;}
-                RevisionDiff.Result result=RevisionDiff.compare(a.tokens,b.tokens);
+                RevisionDiff.Result result=RevisionDiff.compare(a.tokens,b.tokens,a.sections,b.sections);
                 runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())showResult(a,b,result);});
             }catch(Exception ex){error("Не удалось сравнить текст PDF. Документы могут быть повреждены, защищены или слишком велики.");}
         });
@@ -88,17 +88,32 @@ public final class RevisionCompareActivity extends Activity {
     }
     private void showResult(RevisionPdfReader.Text a,RevisionPdfReader.Text b,RevisionDiff.Result r){
         content.removeAllViews();line(title,17,Color.BLACK);line(oldId+" → "+newId,14,Color.DKGRAY);
-        line(r.total==0?"Различий в извлечённом тексте не найдено":"Участков с различиями: "+r.total,18,Color.rgb(24,62,112));
-        line("Сравнение текста, не медицинская интерпретация. ⟦Выделено изменённое⟧. Таблицы, схемы, сканы и форматирование могут не учитываться.",13,Color.DKGRAY);
+        line("Что изменилось",19,Color.rgb(24,62,112));
+        TextView overview=label(RevisionOverview.build(r.overview),15,Color.BLACK);
+        overview.setTextIsSelectable(true);
+        content.addView(overview);
+        line("Текстовая выжимка. Таблицы, схемы, сканы и форматирование могут не учитываться.",13,Color.DKGRAY);
         if(a.empty+b.empty>0)line("Страниц без извлечённого текста: прежняя "+a.empty+" из "+a.pages+", новая "+b.empty+" из "+b.pages+".",13,Color.rgb(139,76,15));
         content.addView(button("Открыть прежний PDF",()->source(true,0)));
         content.addView(button("Открыть новый PDF",()->source(false,0)));
-        if(r.total>r.changes.size())line("Показаны первые "+r.changes.size()+" участков. Остальные смотрите в PDF.",14,Color.DKGRAY);
+        if(r.total==0)return;
+        Button toggle=button("Подробные изменения ("+r.total+")",()->{});
+        content.addView(toggle);
+        LinearLayout details=new LinearLayout(this);details.setOrientation(LinearLayout.VERTICAL);
+        details.setVisibility(View.GONE);content.addView(details);
+        toggle.setOnClickListener(v->{
+            boolean expanded=details.getVisibility()==View.VISIBLE;
+            details.setVisibility(expanded?View.GONE:View.VISIBLE);
+            toggle.setText(expanded?"Подробные изменения ("+r.total+")":"Скрыть подробные изменения");
+        });
+        details.addView(label("Участков с различиями: "+r.total,16,Color.rgb(24,62,112)));
+        details.addView(label("⟦Выделено изменённое⟧. Сопоставление текста не является медицинской интерпретацией.",13,Color.DKGRAY));
+        if(r.total>r.changes.size())details.addView(label("Показаны первые "+r.changes.size()+" участков. Остальные смотрите в PDF.",14,Color.DKGRAY));
         int no=0;
         for(RevisionDiff.Change c:r.changes){
             LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);
             card.setBackgroundColor(Color.WHITE);card.setPadding(dp(12),dp(8),dp(12),dp(8));
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(10);content.addView(card,lp);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(10);details.addView(card,lp);
             card.addView(label("Изменение "+(++no),15,Color.rgb(24,62,112)));
             side(card,true,c.before,c.oldPage,c.oldEnd,c.oldTruncated);
             side(card,false,c.after,c.newPage,c.newEnd,c.newTruncated);

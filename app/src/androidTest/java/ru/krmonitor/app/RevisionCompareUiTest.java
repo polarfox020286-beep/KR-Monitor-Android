@@ -1,6 +1,8 @@
 package ru.krmonitor.app;
 import static org.junit.Assert.*;
 import android.content.*;
+import android.view.*;
+import android.widget.*;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -22,13 +24,20 @@ public class RevisionCompareUiTest {
                     stream.beginText();stream.setFont(PDType1Font.HELVETICA,12);
                     stream.newLineAtOffset(40,700);
                     stream.showText("Synthetic test page "+p+" unchanged reference text");
-                    if(p==1){stream.newLineAtOffset(0,-20);stream.showText("Example value "+value+" units");}
+                    if(p==1){stream.newLineAtOffset(0,-20);stream.showText("Example dose "+value+" units");}
                     stream.endText();
                 }
             }
             doc.save(file);
         }
         assertTrue(PdfManager.isPdf(file));
+    }
+    private static TextView findText(View v,String value){
+        if(v instanceof TextView && ((TextView)v).getText().toString().contains(value))return (TextView)v;
+        if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++){
+            TextView found=findText(g.getChildAt(i),value);if(found!=null)return found;
+        }}
+        return null;
     }
     @Test public void actualTwoPdfsAndComparisonScreen()throws Exception{
         Context ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
@@ -52,7 +61,19 @@ public class RevisionCompareUiTest {
                 .putExtra("title","Тест редакций").putExtra("filename",b.getName());
             UiDevice device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
             try(ActivityScenario<RevisionCompareActivity> scenario=ActivityScenario.launch(intent)){
-                assertNotNull(device.wait(Until.findObject(By.text("Участков с различиями: 1")),20000));
+                assertNotNull(device.wait(Until.findObject(By.text("Что изменилось")),20000));
+                scenario.onActivity(activity->{
+                    View root=activity.getWindow().getDecorView();
+                    TextView summary=findText(root,"В новой редакции обнаружены");
+                    assertNotNull(summary);
+                    assertTrue(summary.getText().toString().contains("5 units"));
+                    assertTrue(summary.getText().toString().contains("10 units"));
+                    TextView detailed=findText(root,"Участков с различиями: 1");
+                    assertNotNull(detailed);assertFalse(detailed.isShown());
+                    TextView toggle=findText(root,"Подробные изменения (1)");
+                    assertNotNull(toggle);toggle.performClick();
+                    assertTrue(detailed.isShown());
+                });
             }
         }finally{a.delete();b.delete();}
     }
