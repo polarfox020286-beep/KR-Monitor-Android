@@ -37,6 +37,10 @@ public class PdfViewerActivity extends Activity {
     private final ExecutorService renderExecutor=Executors.newSingleThreadExecutor();
     private final ExecutorService searchExecutor=Executors.newSingleThreadExecutor();
     private final AtomicInteger renderGeneration=new AtomicInteger();
+    private Future<?> outlineTask;
+    private PdfOutlineReader.Result outlineResult;
+    private int outlineGeneration;
+    private AlertDialog outlineLoading;
 
     private PdfRenderer renderer;
     private ParcelFileDescriptor descriptor;
@@ -289,6 +293,14 @@ public class PdfViewerActivity extends Activity {
         LinearLayout.LayoutParams pageLp=new LinearLayout.LayoutParams(0,-2,1);
         pageLp.setMargins(dp(compactReaderUi()?4:8),dp(3),dp(compactReaderUi()?4:8),dp(3));
         bottom.addView(pageLabel,pageLp);
+
+        // Always reachable in one tap without taking space from the title or PDF.
+        TextView outline=action("☰",22,false);
+        outline.setTextSize(TypedValue.COMPLEX_UNIT_DIP,compactReaderUi()?20:22);
+        outline.setContentDescription("Оглавление");
+        outline.setMinHeight(dp(46));
+        outline.setOnClickListener(v -> showOutline());
+        bottom.addView(outline,new LinearLayout.LayoutParams(dp(compactReaderUi()?40:44),-2));
 
         TextView next=action("›",28,false);
         next.setTextSize(TypedValue.COMPLEX_UNIT_DIP,compactReaderUi()?25:28);
@@ -834,8 +846,95 @@ public class PdfViewerActivity extends Activity {
         dialog.show();
     }
 
+    private void showOutline(){
+        if(pageCount<=0||isFinishing()||isDestroyed())return;
+        if(outlineResult!=null){showOutlineResult(outlineResult);return;}
+        if(outlineLoading!=null&&outlineLoading.isShowing())return;
+        final int request=++outlineGeneration;
+        final int count=pageCount;
+        AlertDialog loading=new AlertDialog.Builder(this).setTitle("Оглавление")
+                .setMessage("Ищу разделы в документе…")
+                .setNegativeButton("Отмена",(d,w)->{}).create();
+        outlineLoading=loading;
+        loading.setOnDismissListener(d->{
+            if(outlineLoading==loading){
+                outlineLoading=null;
+                outlineGeneration++;
+                if(outlineTask!=null)outlineTask.cancel(true);
+            }
+        });
+        loading.show();
+        applyReaderAlertWindow(loading);
+        outlineTask=searchExecutor.submit(()->{
+            try{
+                PdfOutlineReader.Result result=PdfOutlineReader.read(pdfFile,done->{
+                    if(done%10==0||done==count)runOnUiThread(()->{
+                        if(request==outlineGeneration&&loading.isShowing())loading.setMessage("Ищу разделы: "+done+" / "+count+" стр.");
+                    });
+                });
+                runOnUiThread(()->{
+                    if(request!=outlineGeneration||isFinishing()||isDestroyed())return;
+                    outlineResult=result;
+                    outlineLoading=null;loading.dismiss();showOutlineResult(result);
+                });
+            }catch(Exception e){
+                runOnUiThread(()->{
+                    if(request!=outlineGeneration||isFinishing()||isDestroyed())return;
+                    outlineLoading=null;loading.dismiss();
+                    new AlertDialog.Builder(this).setTitle("Оглавление")
+                            .setMessage("Не удалось прочитать оглавление PDF. Можно перейти к нужной странице вручную.")
+                            .setPositiveButton("Выбрать страницу",(d,w)->showPagePicker())
+                            .setNegativeButton("Закрыть",null).show();
+                });
+            }
+        });
+    }
+
+    private void showOutlineResult(PdfOutlineReader.Result result){
+        ArrayList<PdfSectionDetector.Section> sections=new ArrayList<>();
+        for(PdfSectionDetector.Section section:result.sections)
+            if(section.page>=0&&section.page<pageCount)sections.add(section);
+        if(sections.isEmpty()){
+            new AlertDialog.Builder(this).setTitle("Оглавление")
+                    .setMessage("В этом PDF не удалось надёжно определить разделы. Можно перейти к странице вручную или воспользоваться поиском по тексту.")
+                    .setPositiveButton("Выбрать страницу",(d,w)->showPagePicker())
+                    .setNegativeButton("Закрыть",null).show();return;
+        }
+        ListView rows=new ListView(this);
+        rows.setDividerHeight(dp(1));
+        if(!result.embedded){
+            TextView note=text("Разделы найдены в тексте PDF. Оглавление может быть неполным.",12,MUTED,false);
+            note.setPadding(dp(16),dp(10),dp(16),dp(10));
+            rows.addHeaderView(note,null,false);
+        }
+        final int offset=result.embedded?0:1;
+        rows.setAdapter(new BaseAdapter(){
+            public int getCount(){return sections.size();}
+            public Object getItem(int i){return sections.get(i);}
+            public long getItemId(int i){return i;}
+            public View getView(int i,View old,android.view.ViewGroup parent){
+                PdfSectionDetector.Section s=sections.get(i);
+                LinearLayout col=new LinearLayout(PdfViewerActivity.this);col.setOrientation(LinearLayout.VERTICAL);
+                col.setPadding(dp(16+Math.min(s.level,3)*10),dp(10),dp(16),dp(10));
+                col.addView(text(s.title,15,TEXT,true));
+                TextView page=text("Страница "+(s.page+1),12,MUTED,false);
+                page.setPadding(0,dp(3),0,0);col.addView(page);
+                return col;
+            }
+        });
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Оглавление").setView(rows)
+                .setNegativeButton("Закрыть",null).create();
+        rows.setOnItemClickListener((parent,v,pos,id)->{
+            int i=pos-offset;
+            if(i<0||i>=sections.size())return;
+            int page=sections.get(i).page;dialog.dismiss();goToPage(page);
+        });
+        dialog.show();applyReaderAlertWindow(dialog);
+    }
+
     private void showMenu(View anchor) {
         PopupMenu menu=new PopupMenu(this,anchor);
+        menu.getMenu().add("Оглавление");
         menu.getMenu().add("Перейти к странице");
         menu.getMenu().add("На первую страницу");
         menu.getMenu().add("Открыть другим приложением");
@@ -843,6 +942,7 @@ public class PdfViewerActivity extends Activity {
         menu.setOnMenuItemClickListener(item -> {
             if("Поделиться КР".contentEquals(item.getTitle())) { ShareRecommendation.show(this,recommendation); return true; }
             String label=item.getTitle().toString();
+            if(label.equals("Оглавление")){showOutline();return true;}
             if(label.startsWith("Перейти к")) {
                 showPagePicker();
                 return true;
@@ -943,6 +1043,9 @@ public class PdfViewerActivity extends Activity {
 
     @Override protected void onDestroy() {
         renderGeneration.incrementAndGet();
+        outlineGeneration++;
+        if(outlineTask!=null)outlineTask.cancel(true);
+        if(outlineLoading!=null){AlertDialog d=outlineLoading;outlineLoading=null;d.dismiss();}
         renderExecutor.shutdownNow();
         searchExecutor.shutdownNow();
         if(image!=null) image.releaseBitmap();
