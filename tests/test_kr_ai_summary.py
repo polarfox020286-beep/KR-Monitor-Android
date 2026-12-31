@@ -42,4 +42,39 @@ class TestSummary(unittest.TestCase):
     def test_identical_extracted(self):
         def fake(*args): raise AssertionError("Model should not be called")
         self.assertIn("не обнаружено",s.draft([("А",1)],[("А",2)],fake)[0])
+    def test_reflow(self):
+        old=[("Первый второй третий",1),("четвёртый пятый",2)]*50
+        new=[("Первый второй",1),("третий четвёртый пятый",2)]*50
+        self.assertEqual(s.differences(old,new),[])
+    def test_large_unmatched_no_loss(self):
+        before=[(" ".join(f"старое{i:05d}" for i in range(2500)),2)]
+        after=[(" ".join(f"новое{i:05d}" for i in range(1700)),4)]
+        changes=s.differences(before,after)
+        self.assertGreater(len(changes),1)
+        self.assertTrue(all(c["alignment"]=="unmatched_fragment" for c in changes))
+        for side,source in (("before",before),("after",after)):
+            expected=source[0][0].split()
+            actual=[w for c in changes for w in c[side]["text"].split()]
+            self.assertEqual(actual,expected)
+        self.assertGreater(len(s.groups(changes)),1)
+    def test_long_insertion_with_context(self):
+        before=[("начало конец",8)]
+        after=[("начало "+" ".join(f"добавлено{i}" for i in range(2000))+" конец",9)]
+        d=s.differences(before,after)
+        self.assertTrue(all(c["alignment"]=="unmatched_fragment" for c in d))
+        self.assertEqual([w for c in d for w in c["after"]["text"].split()],after[0][0].split())
+    def test_word_alignment_keeps_negation(self):
+        a=[("Параметр неизменный",1)]*41+[("Применение не разрешено.",8)]
+        b=[("Параметр неизменный",1)]*41+[("Применение разрешено.",9)]
+        d=s.differences(a,b)
+        self.assertEqual(len(d),1)
+        self.assertIn("не разрешено",d[0]["before"]["text"])
+        self.assertIn("разрешено",d[0]["after"]["text"])
+        self.assertIn(8,d[0]["before"]["pages"])
+        self.assertIn(9,d[0]["after"]["pages"])
+    def test_hierarchical_partition(self):
+        items=[{"text":"Текст"*170,"ids":[f"D{i}"]} for i in range(40)]
+        batches=s.claim_batches(items)
+        self.assertGreater(len(batches),1)
+        self.assertEqual([x for b in batches for x in b],items)
 if __name__=="__main__": unittest.main()
