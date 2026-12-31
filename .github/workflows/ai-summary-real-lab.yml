@@ -1,0 +1,98 @@
+name: AI summary real pair lab
+on:
+  push:
+    branches: [v1.7-ai-summary-lab]
+    paths: ['.github/workflows/ai-summary-real-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kr-ai-summary-real-lab
+  cancel-in-progress: true
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MODEL_SHA: d9ff5b826f20fbcc2f898f9f2349ac21241579f8fbb79cd32148a333623ba228
+      MODEL_URL: https://huggingface.co/yandex/YandexGPT-5-Lite-8B-instruct-GGUF/resolve/main/YandexGPT-5-Lite-8B-instruct-Q4_K_M.gguf
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Unit tests and resources
+        run: |
+          python tests/test_kr_ai_summary.py
+          python tests/test_kr_revision_queue.py
+          free -h
+          df -h .
+          nproc
+      - name: Install free CPU dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y poppler-utils fonts-dejavu-core
+          python -m pip install reportlab
+      - name: Download verified Yandex model
+        run: |
+          curl --fail --location --retry 2 --max-time 900 "$MODEL_URL" -o "$RUNNER_TEMP/model.gguf"
+          echo "$MODEL_SHA  $RUNNER_TEMP/model.gguf" | sha256sum -c -
+      - name: Install CPU llama.cpp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/llama"
+          gh release download b13848 --repo ggml-org/llama.cpp --pattern '*bin-ubuntu-x64.tar.gz' --dir "$RUNNER_TEMP/llama"
+          tar -xzf "$RUNNER_TEMP"/llama/*.tar.gz -C "$RUNNER_TEMP/llama"
+          server=$(find "$RUNNER_TEMP/llama" -type f -name llama-server -print -quit)
+          test -n "$server"
+          echo "LLAMA_SERVER=$server" >> "$GITHUB_ENV"
+      - name: Run local model on CPU (no inference API)
+        run: |
+          export LD_LIBRARY_PATH="$(dirname "$LLAMA_SERVER"):${LD_LIBRARY_PATH:-}"
+          "$LLAMA_SERVER" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port 8089 --ctx-size 8192 --n-gpu-layers 0 --threads "$(nproc)" --parallel 1 > "$RUNNER_TEMP/llama.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 120); do
+            kill -0 "$pid" || { tail -80 "$RUNNER_TEMP/llama.log"; exit 1; }
+            if curl -fsS http://127.0.0.1:8089/health > /dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8089/health
+          python scripts/kr_ai_smoke.py
+      - name: Fetch observed historical PDF pair (read only)
+        run: |
+          mkdir -p "$RUNNER_TEMP/real-pair"
+          python scripts/kr_revision_fetch.py 763_2 "$RUNNER_TEMP/real-pair/old.pdf" --archive-only
+          python scripts/kr_revision_fetch.py 763_3 "$RUNNER_TEMP/real-pair/new.pdf"
+      - name: Try real pair on CPU (review draft only)
+        run: |
+          export LD_LIBRARY_PATH="$(dirname "$LLAMA_SERVER"):${LD_LIBRARY_PATH:-}"
+          "$LLAMA_SERVER" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port 8089 --ctx-size 8192 --n-gpu-layers 0 --threads "$(nproc)" --parallel 1 > "$RUNNER_TEMP/llama-real.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 120); do
+            kill -0 "$pid" || { tail -80 "$RUNNER_TEMP/llama-real.log"; exit 1; }
+            if curl -fsS http://127.0.0.1:8089/health > /dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8089/health
+          python scripts/kr_ai_summary.py --old-id 763_2 --new-id 763_3 --old-pdf "$RUNNER_TEMP/real-pair/old.pdf" --new-pdf "$RUNNER_TEMP/real-pair/new.pdf" --model-sha "$MODEL_SHA" --output ai-real-review
+      - name: Save review-only real-pair result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-lab-real-review-not-for-publication
+          path: ai-real-review/*.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Save synthetic result only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-lab-synthetic-review
+          path: ai-smoke-output/*.json
+          if-no-files-found: ignore
+          retention-days: 7
