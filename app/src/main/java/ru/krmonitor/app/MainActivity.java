@@ -1116,6 +1116,7 @@ public class MainActivity extends Activity {
         AlertDialog dialog=new AlertDialog.Builder(this)
                 .setTitle("Изменения за 48 часов")
                 .setMessage(sb.toString())
+                .setNeutralButton("Уведомления",(d,w)->openNotificationSettings())
                 .setPositiveButton("ОК",null)
                 .create();
         dialog.setOnShowListener(d -> applyAdaptiveAlertWindow(dialog));
@@ -1642,6 +1643,10 @@ public class MainActivity extends Activity {
         return card;
     }
 
+    private void openNotificationSettings() {
+        startActivity(new Intent(this,NotificationSettingsActivity.class));
+    }
+
     private View makeAboutPage() {
         LinearLayout outer=new LinearLayout(this);
         outer.setOrientation(LinearLayout.VERTICAL);
@@ -1697,6 +1702,13 @@ public class MainActivity extends Activity {
         ));
 
         body.addView(downloadsEntryCard());
+
+        TextView notificationEntry=dialogAction("Уведомления КР · "+NotificationPreferences.read(this).summary()+"  ›",false);
+        notificationEntry.setContentDescription("Настройки уведомлений КР");
+        notificationEntry.setOnClickListener(v->openNotificationSettings());
+        LinearLayout.LayoutParams notificationLp=new LinearLayout.LayoutParams(-1,-2);
+        notificationLp.setMargins(0,0,0,dp(8));
+        body.addView(notificationEntry,notificationLp);
 
         body.addView(aboutSection(
                 "Рекомендуйте коллегам",

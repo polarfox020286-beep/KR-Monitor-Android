@@ -150,7 +150,7 @@ public final class SyncEngine {
                     .apply();
 
             if(added+updated>0) {
-                notifyUpdates(context,added,updated,newlyAdded,newlyUpdated);
+                notifyUpdates(context,db,newlyAdded,newlyUpdated);
             }
 
             if(added+updated+technicalRemaps>0) FullTextIndex.refreshIfInstalled(context,true);
@@ -299,10 +299,21 @@ public final class SyncEngine {
         catch(Exception e) { return 0; }
     }
 
-    private static void notifyUpdates(Context c,int a,int u,
-                                      List<Recommendation> fresh,
-                                      List<UpdateInfo> changed) {
+    private static void notifyUpdates(Context c,DbHelper db,
+                                      List<Recommendation> allFresh,
+                                      List<UpdateInfo> allChanged) {
+        NotificationPolicy policy=NotificationPreferences.read(c);
+        if(NotificationPolicy.OFF.equals(policy.mode))return;
+        Set<String> favorites=db.favoriteBaseIds();
+        Map<String,DbHelper.ProfileRule> rules=db.allProfileRules();
+        List<Recommendation> fresh=new ArrayList<>();
+        List<UpdateInfo> changed=new ArrayList<>();
+        for(Recommendation r:allFresh)if(NotificationPreferences.matches(policy,r,favorites,rules))fresh.add(r);
+        for(UpdateInfo entry:allChanged)if(NotificationPreferences.matches(policy,entry.recommendation,favorites,rules))changed.add(entry);
+        int a=fresh.size(),u=changed.size();
+        if(a+u==0)return;
         NotificationManager nm=(NotificationManager)c.getSystemService(Context.NOTIFICATION_SERVICE);
+        if(nm==null)return;
         if(Build.VERSION.SDK_INT>=26) {
             nm.createNotificationChannel(new NotificationChannel(
                     "updates","Обновления КР",NotificationManager.IMPORTANCE_DEFAULT
@@ -329,6 +340,8 @@ public final class SyncEngine {
                     (changed.size()>1?" и ещё "+(changed.size()-1):"");
         }
 
+        String counts="Новых: "+a+", обновлено: "+u;
+        if(a+u>1)text=counts+"\n"+text;
         b.setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("Изменения клинических рекомендаций")
                 .setContentText(text)
