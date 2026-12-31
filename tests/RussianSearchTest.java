@@ -3,7 +3,7 @@ public final class RussianSearchTest {
     public static void main(String[] args) {
         eq(RussianSearch.stem("тромбоз"), RussianSearch.stem("тромбозом"));
         eq(RussianSearch.stem("пневмония"), RussianSearch.stem("пневмонии"));
-        eq("\"тромбоз\" AND \"пневмон\"",RussianSearch.match("Тромбоз, пневмония"));
+        eq("\"тромбоз\" \"пневмон\"",RussianSearch.match("Тромбоз, пневмония"));
         if(!RussianSearch.excerpt("О профилактике тромбозов.","тромбоз").contains("тромбозов"))throw new AssertionError();
         String sample="Уровень ЛАКТАТА, лактатом и прочие показатели.";
         java.util.List<int[]> ranges=RussianSearch.matchingRanges(sample,"лактат");

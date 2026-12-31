@@ -77,6 +77,10 @@ public class FullTextUiTest {
                         f.execSQL("INSERT INTO pages VALUES(?,?,?,?)",new Object[]{id,p,body,String.join(" ",RussianSearch.terms(body))});
                     }
                 }
+                try(android.database.Cursor c=f.rawQuery("SELECT count(*) FROM pages WHERE pages MATCH ?",new String[]{RussianSearch.match("тромбоэмболия легочной артерии")})){
+                    assertTrue(c.moveToFirst());
+                    assertEquals("Multi-word FTS query",2,c.getInt(0));
+                }
             }
             ctx.getSharedPreferences("fulltext",0).edit().putLong("checked",System.currentTimeMillis()).commit();
             UiDevice device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
@@ -91,7 +95,7 @@ public class FullTextUiTest {
             }
             Intent alias=new Intent(ctx,FullTextActivity.class).putExtra("query","ТЭЛА");
             try(ActivityScenario<FullTextActivity> sc=ActivityScenario.launch(alias)){
-                assertNotNull(device.wait(Until.findObject(By.textContains("Найдено: 2 КР · 3 стр.")),15000));
+                if(device.wait(Until.findObject(By.textContains("Найдено: 2 КР · 3 стр.")),15000)==null)sc.onActivity(a->fail("Alias result screen: "+visibleText(a.getWindow().getDecorView())));
                 assertNotNull(device.wait(Until.findObject(By.textContains("Учтены сокращения и синонимы")),15000));
                 sc.onActivity(a->{
                     android.widget.ListView l=findList(a.getWindow().getDecorView());
@@ -112,6 +116,11 @@ public class FullTextUiTest {
             index.delete();
             ctx.getSharedPreferences("fulltext",0).edit().remove("checked").apply();
         }
+    }
+    private static String visibleText(android.view.View v){
+        if(v instanceof android.widget.TextView)return ((android.widget.TextView)v).getText().toString()+" | ";
+        StringBuilder out=new StringBuilder();
+        if(v instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)v;for(int i=0;i<g.getChildCount();i++)out.append(visibleText(g.getChildAt(i)));}return out.toString();
     }
     private static android.widget.ListView findList(android.view.View v){
         if(v instanceof android.widget.ListView)return (android.widget.ListView)v;

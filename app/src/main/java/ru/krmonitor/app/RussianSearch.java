@@ -41,7 +41,8 @@ final class RussianSearch {
     static String match(String q) {
         ArrayList<String> items=new ArrayList<>();
         for(String t:terms(q)) if(!t.isEmpty()) items.add("\""+t+"\"");
-        return String.join(" AND ",items);
+        // Implicit AND works with both standard and enhanced Android SQLite FTS4 syntax.
+        return String.join(" ",items);
     }
     static List<int[]> matchingRanges(String text,String q) {
         Set<String> terms=new HashSet<>(terms(q));ArrayList<int[]> out=new ArrayList<>();
