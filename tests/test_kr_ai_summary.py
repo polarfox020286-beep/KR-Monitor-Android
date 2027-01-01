@@ -148,4 +148,30 @@ class TestSummary(unittest.TestCase):
             with patch.object(s,"extract",side_effect=[([("Было",1)],meta),([("Стало",1)],meta)]), patch.object(s,"sha",side_effect=["a","b"]), patch.object(s,"draft",side_effect=s.ResumeRequired("pause")):
                 with self.assertRaises(s.ResumeRequired):s.record("1_1","1_2","old","new",out)
             self.assertFalse(out.exists())
+    def test_long_valid_claim_preserved(self):
+        full="Проверяемый факт. "*80
+        full=full.strip()
+        self.assertGreater(len(full),900)
+        c=s.claims_checked({"claims":[{"text":full,"ids":["D1"]}]},{"D1"})
+        self.assertEqual(c[0]["text"],full)
+        with self.assertRaisesRegex(ValueError,"exceeds"):
+            s.claims_checked({"claims":[{"text":"А"*3601,"ids":["D1"]}]},{"D1"})
+    def test_single_evidence_format_retry(self):
+        prompts=[]
+        def fake(prompt,payload):
+            prompts.append(prompt)
+            if len(prompts)==1:return {"claims":[{"text":123,"ids":["D1"]}]}
+            return {"claims":[{"text":"Исправленное утверждение","ids":["D1"]}]}
+        got=s.extract_batch([{"id":"D1"}],fake)
+        self.assertEqual(got,[{"text":"Исправленное утверждение","ids":["D1"]}])
+        self.assertEqual(prompts[0],s.SYSTEM)
+        self.assertIn(s.RETRY_FORMAT,prompts[1])
+    def test_bounded_selection_reduces_small_group(self):
+        items=[{"claim_id":"C1","text":"А","ids":["D1"]},{"claim_id":"C2","text":"Б","ids":["D2"]}]
+        seen=[]
+        def fake(prompt,payload):
+            seen.append(prompt)
+            return {"selected":["C2"]}
+        self.assertEqual(s.select_batch(items,fake,limit=1),[items[1]])
+        self.assertIn("не более 1",seen[0])
 if __name__=="__main__": unittest.main()
