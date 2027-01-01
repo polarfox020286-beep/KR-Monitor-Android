@@ -5,6 +5,8 @@ import datetime
 import difflib
 import hashlib
 import json
+import os
+import time
 import re
 import subprocess
 import urllib.request
@@ -14,7 +16,6 @@ MODEL = "yandex/YandexGPT-5-Lite-8B-instruct-GGUF:Q4_K_M"
 PROMPT = "kr-summary-v3"
 MAX_PDF = 100 * 1024 * 1024
 MAX_CHARS = 10000
-MAX_BLOCKS = 40
 MAX_SIDE_CHARS = 3600
 CONTEXT_WORDS = 18
 JOIN_WORDS = 24
@@ -167,8 +168,6 @@ def groups(changes):
         size += length + 2
     if current:
         batches.append(current)
-    if len(batches) > MAX_BLOCKS:
-        raise ValueError(f"Comparison requires {len(batches)} batches, limit={MAX_BLOCKS}; no partial summary")
     return batches
 
 def infer(system, payload, tokens=1200):
@@ -226,9 +225,9 @@ SYSTEM = """Ты редактор сравнения клинических до
 INLINE_REF=re.compile(r"\[(D\d+)\]")
 ANY_REF=re.compile(r"(?<![A-Za-z0-9])D\d+(?![A-Za-z0-9])")
 
-def claims_checked(result, allowed):
+def claims_checked(result, allowed, max_claims=30):
     claims=result.get("claims")
-    if not isinstance(claims,list) or len(claims)>30:
+    if not isinstance(claims,list) or len(claims)>max_claims:
         raise ValueError("Invalid claims")
     checked=[]
     for x in claims:
@@ -301,19 +300,103 @@ def claim_batches(items):
     if current:batches.append(current)
     return batches
 
-def draft(a,b, model=infer):
+class ResumeRequired(RuntimeError):
+    """The result is intentionally incomplete; do not expose as a report."""
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,
+                                    separators=(",",":")).encode("utf-8")).hexdigest()
+
+class Checkpoint:
+    def __init__(self,path,identity,batches):
+        self.path=Path(path) if path is not None else None
+        self.fingerprint=digest({"identity":identity,"prompt":PROMPT,
+                                 "model":MODEL,"plan":batches,"extraction_prompt":SYSTEM,"selection_prompt":SELECTION})
+        self.state={"schema":1,"fingerprint":self.fingerprint,"status":"incomplete",
+                    "total_batches":len(batches),"completed":{},"selection":{}}
+        if self.path is not None and self.path.exists():
+            loaded=json.loads(self.path.read_text(encoding="utf-8"))
+            if (loaded.get("schema")!=1 or loaded.get("fingerprint")!=self.fingerprint or
+                loaded.get("status")!="incomplete" or loaded.get("total_batches")!=len(batches) or
+                not isinstance(loaded.get("completed"),dict) or not isinstance(loaded.get("selection"),dict)):
+                raise ValueError("Checkpoint does not match exact input, model, prompt or plan")
+            if not set(loaded["completed"])<=set(str(n) for n in range(1,len(batches)+1)):
+                raise ValueError("Invalid completed batch index")
+            # Validate every cached result before it can enter any summary.
+            for key,entry in loaded["completed"].items():
+                batch=batches[int(key)-1]
+                if not isinstance(entry,dict) or entry.get("batch_sha256")!=digest(batch):
+                    raise ValueError("Checkpoint batch fingerprint mismatch")
+                claims_checked({"claims":entry.get("claims")},{x["id"] for x in batch},30*len(batch))
+            self.state=loaded
+        self.save()
+
+    def save(self):
+        if self.path is None:return
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        tmp=self.path.with_suffix(".tmp")
+        with tmp.open("w",encoding="utf-8") as out:
+            json.dump(self.state,out,ensure_ascii=False,indent=2)
+            out.flush();os.fsync(out.fileno())
+        os.replace(tmp,self.path)
+
+    def get(self,n,batch):
+        entry=self.state["completed"].get(str(n))
+        if entry is None:return None
+        return claims_checked({"claims":entry["claims"]},{x["id"] for x in batch},30*len(batch))
+
+    def put(self,n,batch,claims):
+        self.state["completed"][str(n)]={"batch_sha256":digest(batch),"claims":claims}
+        self.save()
+
+    def select(self,items,model):
+        if len(items)<=MAX_SUMMARY_CLAIMS:return items
+        key=digest(items)
+        saved=self.state["selection"].get(key)
+        if saved is not None:return selected_checked({"selected":saved},items)
+        chosen=select_batch(items,model)
+        self.state["selection"][key]=[x["claim_id"] for x in chosen]
+        self.save()
+        return chosen
+
+def extract_batch(batch,model):
+    # A bad structured response must never be treated as an empty result.
+    # Retry twice, then reduce request size while preserving all evidence IDs.
+    for attempt in range(2):
+        try:return claims_checked(model(SYSTEM,batch),{x["id"] for x in batch})
+        except (ValueError,TypeError,KeyError) as exc:last=exc
+    if len(batch)>1:
+        middle=len(batch)//2
+        return extract_batch(batch[:middle],model)+extract_batch(batch[middle:],model)
+    raise ValueError("Invalid extraction from single evidence item") from last
+
+def draft(a,b, model=infer, checkpoint=None, identity=None, max_new_batches=None, deadline=None):
     changes=differences(a,b)
     batches=groups(changes)
     print(f"Alignment: evidence={len(changes)}, batches={len(batches)}, "
           f"unmatched_fragments={sum(x['alignment']=='unmatched_fragment' for x in changes)}",flush=True)
-    claims=[]
+    state=Checkpoint(checkpoint,identity,batches)
+    def bounded_model(system,payload):
+        if deadline is not None and time.monotonic()>=deadline:
+            raise ResumeRequired("Time budget reached; rerun to resume")
+        return model(system,payload)
+    claims=[];newly_done=0
     for n,batch in enumerate(batches,1):
-        try:
-            extracted=claims_checked(model(SYSTEM,batch),{x["id"] for x in batch})
-        except Exception as exc:
-            raise RuntimeError(f"Extraction failed at batch {n}/{len(batches)}") from exc
+        extracted=state.get(n,batch)
+        if extracted is None:
+            if max_new_batches is not None and newly_done>=max_new_batches:
+                raise ResumeRequired(f"Stage complete: {len(state.state['completed'])}/{len(batches)} batches saved")
+            try:
+                extracted=extract_batch(batch,bounded_model)
+            except ResumeRequired:raise
+            except Exception as exc:
+                raise RuntimeError(f"Extraction failed at batch {n}/{len(batches)}; previous batches saved") from exc
+            state.put(n,batch,extracted)
+            newly_done+=1
+            mode="processed"
+        else:mode="restored"
         claims+=extracted
-        print(f"Batch {n}/{len(batches)}: evidence={len(batch)}, claims={len(extracted)}",flush=True)
+        print(f"Batch {n}/{len(batches)}: {mode}, evidence={len(batch)}, claims={len(extracted)}",flush=True)
     sections=[]
     claims=[{"claim_id":"C"+str(n),**c} for n,c in enumerate(claims,1)]
     if not changes:
@@ -328,10 +411,10 @@ def draft(a,b, model=infer):
         for depth in range(6):
             parts=claim_batches(level)
             if len(parts)==1:
-                selected=select_batch(parts[0],model)
+                selected=state.select(parts[0],bounded_model)
                 summary,sections=format_summary(selected)
                 break
-            reduced=[c for items in parts for c in select_batch(items,model)]
+            reduced=[c for items in parts for c in state.select(items,bounded_model)]
             if len(reduced)>=len(level):
                 raise ValueError("Selection hierarchy did not reduce input; no partial summary")
             level=reduced
@@ -339,14 +422,15 @@ def draft(a,b, model=infer):
             raise ValueError("Selection hierarchy exceeded budget")
     return summary,changes,claims,sections
 
-def record(old,new,afile,bfile,dest,model=infer,model_sha=None):
+def record(old,new,afile,bfile,dest,model=infer,model_sha=None,checkpoint=None,max_new_batches=None,deadline=None):
     key = pair(old,new)
     a, am = extract(afile)
     b, bm = extract(bfile)
     ah,bh = sha(afile),sha(bfile)
     if ah == bh:
         raise ValueError("Identical PDF bytes for distinct IDs")
-    summary,changes,claims,sections = draft(a,b,model)
+    identity={"pair":key,"old_sha256":ah,"new_sha256":bh,"model_sha256":model_sha}
+    summary,changes,claims,sections = draft(a,b,model,checkpoint,identity,max_new_batches,deadline)
     result = {"schema":3,"status":"review_required","pair":key,"old_id":old,"new_id":new,
               "old_sha256":ah,"new_sha256":bh,"model":MODEL,"model_sha256":model_sha,
               "prompt":PROMPT,"generated_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -372,10 +456,21 @@ def main():
     parser=argparse.ArgumentParser()
     for name in ("old-id","new-id","old-pdf","new-pdf","model-sha","output"):
         parser.add_argument("--"+name,required=True)
+    parser.add_argument("--checkpoint",type=Path)
+    parser.add_argument("--max-new-batches",type=int)
+    parser.add_argument("--time-budget-seconds",type=int)
     p=parser.parse_args()
+    if any(v is not None and v<1 for v in (p.max_new_batches,p.time_budget_seconds)):
+        parser.error("Stage budgets must be positive")
     if not re.fullmatch(r"[a-f0-9]{64}",p.model_sha):
         raise ValueError("Invalid model SHA-256")
-    print(record(p.old_id,p.new_id,p.old_pdf,p.new_pdf,p.output,model_sha=p.model_sha))
+    try:
+        deadline=time.monotonic()+p.time_budget_seconds if p.time_budget_seconds else None
+        print(record(p.old_id,p.new_id,p.old_pdf,p.new_pdf,p.output,model_sha=p.model_sha,
+                     checkpoint=p.checkpoint,max_new_batches=p.max_new_batches,deadline=deadline))
+    except ResumeRequired as exc:
+        print(f"RESUME_REQUIRED: {exc}",flush=True)
+        raise SystemExit(75) from None
 
 if __name__=="__main__":
     main()
