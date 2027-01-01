@@ -1,4 +1,7 @@
 import sys
+import json
+import tempfile
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
@@ -92,4 +95,57 @@ class TestSummary(unittest.TestCase):
         batches=s.claim_batches(items)
         self.assertGreater(len(batches),1)
         self.assertEqual([x for b in batches for x in b],items)
+    def test_over_40_batches(self):
+        changes=[{"id":f"D{i}","before":{"text":"А"*6500}} for i in range(1,52)]
+        self.assertEqual(len(s.groups(changes)),51)
+    def test_checkpoint_resume_no_reprocessing(self):
+        a=[("Старое",1),("Совпадает",2),("Было",3)]
+        b=[("Новое",1),("Совпадает",2),("Стало",3)]
+        calls=[]
+        def fake(prompt,payload):
+            calls.extend(c["id"] for c in payload)
+            return {"claims":[{"text":"Изменено","ids":[c["id"]]} for c in payload]}
+        changes=s.differences(a,b)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(s,"groups",return_value=[[c] for c in changes]):
+            path=Path(tmp)/"checkpoint.json"
+            with self.assertRaises(s.ResumeRequired):
+                s.draft(a,b,fake,path,{"pdf":"same"},max_new_batches=1)
+            saved=json.loads(path.read_text())
+            self.assertEqual(list(saved["completed"]),["1"])
+            self.assertEqual(saved["status"],"incomplete")
+            self.assertEqual(calls,["D1"])
+            summary,_,claims,sections=s.draft(a,b,fake,path,{"pdf":"same"})
+            self.assertEqual(calls,["D1","D2"])
+            self.assertEqual(len(claims),2)
+            self.assertEqual(len(sections),2)
+            self.assertIn("[D2]",summary)
+            with self.assertRaises(ValueError):
+                s.draft(a,b,fake,path,{"pdf":"different"})
+            self.assertEqual(calls,["D1","D2"])
+    def test_checkpoint_corruption(self):
+        batch=[{"id":"D1"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"checkpoint.json"
+            cp=s.Checkpoint(path,{"pair":"1"},[batch])
+            cp.put(1,batch,[{"text":"Изменено","ids":["D1"]}])
+            data=json.loads(path.read_text())
+            data["completed"]["1"]["claims"][0]["ids"]=["D99"]
+            path.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):s.Checkpoint(path,{"pair":"1"},[batch])
+    def test_split_failed_batch(self):
+        calls=[]
+        def fake(prompt,payload):
+            calls.append(len(payload))
+            if len(payload)>1:return {"claims":[{"text":"Неверно","ids":["D99"]}]}
+            return {"claims":[{"text":"Изменено","ids":[payload[0]["id"]]}]}
+        claims=s.extract_batch([{"id":"D1"},{"id":"D2"}],fake)
+        self.assertEqual(calls,[2,2,1,1])
+        self.assertEqual([x["ids"] for x in claims],[["D1"],["D2"]])
+    def test_no_final_file_when_stage_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out=Path(tmp)/"reports"
+            meta={"pages":1,"without_text":[]}
+            with patch.object(s,"extract",side_effect=[([("Было",1)],meta),([("Стало",1)],meta)]), patch.object(s,"sha",side_effect=["a","b"]), patch.object(s,"draft",side_effect=s.ResumeRequired("pause")):
+                with self.assertRaises(s.ResumeRequired):s.record("1_1","1_2","old","new",out)
+            self.assertFalse(out.exists())
 if __name__=="__main__": unittest.main()
