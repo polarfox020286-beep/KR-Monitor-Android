@@ -13,7 +13,7 @@ concurrency:
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 210
     env:
       MODEL_SHA: d9ff5b826f20fbcc2f898f9f2349ac21241579f8fbb79cd32148a333623ba228
       MODEL_URL: https://huggingface.co/yandex/YandexGPT-5-Lite-8B-instruct-GGUF/resolve/main/YandexGPT-5-Lite-8B-instruct-Q4_K_M.gguf
@@ -71,22 +71,45 @@ jobs:
           key: kr-ai-v3-763_2-763_3-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             kr-ai-v3-763_2-763_3-
-      - name: Restore original checkpoint artifact if cache unavailable
-        if: hashFiles('ai-checkpoint/state.json') == ''
+      - name: Check restored progress
+        id: restored
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          p=Path("ai-checkpoint/state.json")
+          ready=False
+          if p.exists():
+              try:
+                  state=json.loads(p.read_text())
+                  ready=state.get("status")=="incomplete" and state.get("total_batches")==51 and all(str(i) in state.get("completed",{}) for i in range(1,35))
+              except (ValueError,TypeError):
+                  pass
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+              print("ready="+str(ready).lower(),file=out)
+          PY
+      - name: Restore latest verified artifact if cache is missing or stale
+        if: steps.restored.outputs.ready != 'true'
         uses: actions/download-artifact@v4
         with:
           name: ai-lab-checkpoint-review-only-1
-          run-id: 53106893434
+          run-id: 53129149191
           github-token: ${{ github.token }}
-          path: ai-checkpoint
+          path: ai-checkpoint-fallback
       - name: Require existing progress before resuming
         run: |
           python - <<'PY'
           import json
           from pathlib import Path
-          state=json.loads(Path("ai-checkpoint/state.json").read_text())
+          import shutil
+          fallback=Path("ai-checkpoint-fallback/state.json")
+          p=Path("ai-checkpoint/state.json")
+          if fallback.exists():
+              p.parent.mkdir(parents=True,exist_ok=True)
+              shutil.copyfile(fallback,p)
+          state=json.loads(p.read_text())
           assert state.get("status")=="incomplete" and state.get("total_batches")==51
-          assert all(str(i) in state.get("completed",{}) for i in range(1,10))
+          assert all(str(i) in state.get("completed",{}) for i in range(1,35))
           print("Checkpoint restored:",len(state["completed"]),"of",state["total_batches"])
           PY
       - name: Fetch observed historical PDF pair (read only)
@@ -136,7 +159,7 @@ jobs:
             sleep 2
           done
           curl -fsS http://127.0.0.1:8089/health
-          python scripts/kr_ai_summary.py --old-id 763_2 --new-id 763_3 --old-pdf "$RUNNER_TEMP/real-pair/old.pdf" --new-pdf "$RUNNER_TEMP/real-pair/new.pdf" --model-sha "$MODEL_SHA" --output ai-real-review --checkpoint ai-checkpoint/state.json --time-budget-seconds 8400
+          python scripts/kr_ai_summary.py --old-id 763_2 --new-id 763_3 --old-pdf "$RUNNER_TEMP/real-pair/old.pdf" --new-pdf "$RUNNER_TEMP/real-pair/new.pdf" --model-sha "$MODEL_SHA" --output ai-real-review --checkpoint ai-checkpoint/state.json --time-budget-seconds 9900
       - name: Preserve latest checkpoint
         if: always() && hashFiles('ai-checkpoint/*.json') != ''
         uses: actions/cache/save@v4
