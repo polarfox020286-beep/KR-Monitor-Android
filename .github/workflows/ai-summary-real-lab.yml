@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: kr-ai-summary-real-lab
   cancel-in-progress: true
@@ -70,6 +71,24 @@ jobs:
           key: kr-ai-v3-763_2-763_3-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             kr-ai-v3-763_2-763_3-
+      - name: Restore original checkpoint artifact if cache unavailable
+        if: hashFiles('ai-checkpoint/state.json') == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ai-lab-checkpoint-review-only-1
+          run-id: 53106893434
+          github-token: ${{ github.token }}
+          path: ai-checkpoint
+      - name: Require existing progress before resuming
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          state=json.loads(Path("ai-checkpoint/state.json").read_text())
+          assert state.get("status")=="incomplete" and state.get("total_batches")==51
+          assert all(str(i) in state.get("completed",{}) for i in range(1,10))
+          print("Checkpoint restored:",len(state["completed"]),"of",state["total_batches"])
+          PY
       - name: Fetch observed historical PDF pair (read only)
         run: |
           mkdir -p "$RUNNER_TEMP/real-pair"
