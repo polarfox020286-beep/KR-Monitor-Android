@@ -10,6 +10,7 @@ import time
 import re
 import subprocess
 import urllib.request
+import urllib.error
 from pathlib import Path
 
 MODEL = "yandex/YandexGPT-5-Lite-8B-instruct-GGUF:Q4_K_M"
@@ -21,7 +22,9 @@ CONTEXT_WORDS = 18
 JOIN_WORDS = 24
 MAX_SUMMARY_CLAIMS = 6
 MAX_CLAIM_CHARS = 3600
-FORMAT_POLICY = "bounded-format-retry-v1"
+FORMAT_POLICY = "bounded-format-and-timeout-retry-v2"
+MODEL_TIMEOUT_SECONDS = 900
+MIN_REQUEST_BUDGET_SECONDS = 120
 MAX_SUMMARY_CHARS = 3800
 
 def version(cid):
@@ -172,7 +175,7 @@ def groups(changes):
         batches.append(current)
     return batches
 
-def infer(system, payload, tokens=1200):
+def infer(system, payload, tokens=1200, timeout=MODEL_TIMEOUT_SECONDS):
     extracting = bool(payload and "before" in payload[0])
     if extracting:
         allowed=[x["id"] for x in payload]
@@ -194,8 +197,13 @@ def infer(system, payload, tokens=1200):
                       ensure_ascii=False).encode()
     req = urllib.request.Request("http://127.0.0.1:8089/v1/chat/completions",
                                  data=data, headers={"Content-Type":"application/json"})
-    with urllib.request.urlopen(req,timeout=420) as response:
-        obj = json.load(response)
+    try:
+        with urllib.request.urlopen(req,timeout=timeout) as response:
+            obj = json.load(response)
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason,TimeoutError):
+            raise TimeoutError("Local model response timed out") from exc
+        raise
     item = obj["choices"][0]
     if item.get("finish_reason") != "stop":
         raise ValueError("Incomplete model response")
@@ -282,8 +290,11 @@ def select_batch(items, model, limit=MAX_SUMMARY_CLAIMS):
     if len(items)<=limit:
         return items
     # Grammar constrains output to known claim IDs; explicit retry is bounded.
-    for attempt in range(2):
+    for attempt in range(3):
         try:return selected_checked(model(SELECTION if limit==MAX_SUMMARY_CLAIMS else SELECTION+f"\nВыбери не более {limit} идентификаторов.",items),items,limit)
+        except TimeoutError as exc:
+            last=exc
+            print(f"Selection timeout: attempt={attempt+1}, candidates={len(items)}",flush=True)
         except (ValueError,TypeError,KeyError) as exc:
             last=exc
     raise ValueError("Model did not return valid claim selection") from last
@@ -389,6 +400,13 @@ def extract_batch(batch,model):
     for attempt in range(2 if len(batch)>1 else 3):
         try:
             return claims_checked(model(SYSTEM if attempt==0 else SYSTEM+RETRY_FORMAT,batch),allowed)
+        except TimeoutError as exc:
+            last=exc
+            print(f"Extraction timeout: attempt={attempt+1}, evidence={','.join(sorted(allowed))}",flush=True)
+            # Split independent evidence items, never cut one matched passage
+            # in half: that could lose negation, qualifiers or exact alignment.
+            if len(batch)>1:
+                break
         except (ValueError,TypeError,KeyError) as exc:
             last=exc
             # Log diagnostic categories, not medical/generated text.
@@ -397,7 +415,7 @@ def extract_batch(batch,model):
     if len(batch)>1:
         middle=len(batch)//2
         return extract_batch(batch[:middle],model)+extract_batch(batch[middle:],model)
-    raise ValueError("Invalid extraction from single evidence item after format retries") from last
+    raise ValueError("Single evidence item failed after bounded format/timeout retries") from last
 
 def draft(a,b, model=infer, checkpoint=None, identity=None, max_new_batches=None, deadline=None):
     changes=differences(a,b)
@@ -406,9 +424,18 @@ def draft(a,b, model=infer, checkpoint=None, identity=None, max_new_batches=None
           f"unmatched_fragments={sum(x['alignment']=='unmatched_fragment' for x in changes)}",flush=True)
     state=Checkpoint(checkpoint,identity,batches)
     def bounded_model(system,payload):
-        if deadline is not None and time.monotonic()>=deadline:
-            raise ResumeRequired("Time budget reached; rerun to resume")
-        return model(system,payload)
+        remaining=deadline-time.monotonic() if deadline is not None else None
+        if remaining is not None and remaining<MIN_REQUEST_BUDGET_SECONDS:
+            raise ResumeRequired("Insufficient time for next model request; rerun to resume")
+        try:
+            if model is infer:
+                timeout=MODEL_TIMEOUT_SECONDS if remaining is None else min(MODEL_TIMEOUT_SECONDS,remaining)
+                return model(system,payload,timeout=timeout)
+            return model(system,payload)
+        except TimeoutError:
+            if deadline is not None and deadline-time.monotonic()<MIN_REQUEST_BUDGET_SECONDS:
+                raise ResumeRequired("Time budget exhausted during request; rerun to resume") from None
+            raise
     claims=[];newly_done=0
     for n,batch in enumerate(batches,1):
         extracted=state.get(n,batch)
