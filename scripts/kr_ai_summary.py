@@ -20,6 +20,8 @@ MAX_SIDE_CHARS = 3600
 CONTEXT_WORDS = 18
 JOIN_WORDS = 24
 MAX_SUMMARY_CLAIMS = 6
+MAX_CLAIM_CHARS = 3600
+FORMAT_POLICY = "bounded-format-retry-v1"
 MAX_SUMMARY_CHARS = 3800
 
 def version(cid):
@@ -174,10 +176,10 @@ def infer(system, payload, tokens=1200):
     extracting = bool(payload and "before" in payload[0])
     if extracting:
         allowed=[x["id"] for x in payload]
-        claim={"type":"object","properties":{"text":{"type":"string"},
-               "ids":{"type":"array","items":{"type":"string","enum":allowed}}},
+        claim={"type":"object","properties":{"text":{"type":"string","minLength":1},
+               "ids":{"type":"array","minItems":1,"items":{"type":"string","enum":allowed}}},
                "required":["text","ids"],"additionalProperties":False}
-        schema={"type":"object","properties":{"claims":{"type":"array","items":claim}},
+        schema={"type":"object","properties":{"claims":{"type":"array","maxItems":30,"items":claim}},
                 "required":["claims"],"additionalProperties":False}
     else:
         allowed=[x["claim_id"] for x in payload]
@@ -226,13 +228,24 @@ INLINE_REF=re.compile(r"\[(D\d+)\]")
 ANY_REF=re.compile(r"(?<![A-Za-z0-9])D\d+(?![A-Za-z0-9])")
 
 def claims_checked(result, allowed, max_claims=30):
+    if not isinstance(result,dict):raise ValueError("Extraction response must be an object")
     claims=result.get("claims")
     if not isinstance(claims,list) or len(claims)>max_claims:
         raise ValueError("Invalid claims")
     checked=[]
     for x in claims:
-        if not isinstance(x,dict) or set(x)!={"text","ids"} or not isinstance(x["text"],str) or not 1<=len(x["text"])<=900:
-            raise ValueError("Invalid claim text")
+        if not isinstance(x,dict):
+            raise ValueError("Claim must be an object")
+        if set(x)!={"text","ids"}:
+            raise ValueError("Claim has missing or extra fields")
+        if not isinstance(x["text"],str):
+            raise ValueError("Claim text must be a string")
+        if not x["text"].strip():
+            raise ValueError("Claim text is empty")
+        # A long but valid statement is retained intact, never truncated.
+        # The overview has a separate presentation budget.
+        if len(x["text"])>MAX_CLAIM_CHARS:
+            raise ValueError(f"Claim length {len(x['text'])} exceeds {MAX_CLAIM_CHARS} characters")
         ids=x["ids"]
         if not isinstance(ids,list) or not ids or any(not isinstance(i,str) or i not in allowed for i in ids):
             raise ValueError("Unknown evidence ID")
@@ -255,21 +268,22 @@ SELECTION="""Выбери самые важные утверждения об и
 Верни только JSON с идентификаторами claim_id в порядке важности:
 {"selected":["C1","C2"]}. Выбери от одного до шести разных идентификаторов из входа."""
 
-def selected_checked(result,items):
+def selected_checked(result,items,limit=MAX_SUMMARY_CLAIMS):
+    if not isinstance(result,dict):raise ValueError("Selection response must be an object")
     allowed={x["claim_id"]:x for x in items}
     selected=result.get("selected")
-    if (not isinstance(selected,list) or not 1<=len(selected)<=MAX_SUMMARY_CLAIMS or
+    if (not isinstance(selected,list) or not 1<=len(selected)<=limit or
         any(not isinstance(i,str) or i not in allowed for i in selected) or
         len(set(selected))!=len(selected)):
         raise ValueError("Invalid selection: unknown, duplicate or absent claim IDs")
     return [allowed[i] for i in selected]
 
-def select_batch(items, model):
-    if len(items)<=MAX_SUMMARY_CLAIMS:
+def select_batch(items, model, limit=MAX_SUMMARY_CLAIMS):
+    if len(items)<=limit:
         return items
     # Grammar constrains output to known claim IDs; explicit retry is bounded.
     for attempt in range(2):
-        try:return selected_checked(model(SELECTION,items),items)
+        try:return selected_checked(model(SELECTION if limit==MAX_SUMMARY_CLAIMS else SELECTION+f"\nВыбери не более {limit} идентификаторов.",items),items,limit)
         except (ValueError,TypeError,KeyError) as exc:
             last=exc
     raise ValueError("Model did not return valid claim selection") from last
@@ -349,26 +363,41 @@ class Checkpoint:
         self.state["completed"][str(n)]={"batch_sha256":digest(batch),"claims":claims}
         self.save()
 
-    def select(self,items,model):
-        if len(items)<=MAX_SUMMARY_CLAIMS:return items
-        key=digest(items)
+    def select(self,items,model,limit=MAX_SUMMARY_CLAIMS):
+        if len(items)<=limit:return items
+        key=digest({"items":items,"limit":limit})
         saved=self.state["selection"].get(key)
-        if saved is not None:return selected_checked({"selected":saved},items)
-        chosen=select_batch(items,model)
+        if saved is not None:return selected_checked({"selected":saved},items,limit)
+        chosen=select_batch(items,model,limit)
         self.state["selection"][key]=[x["claim_id"] for x in chosen]
         self.save()
         return chosen
 
+RETRY_FORMAT = """
+Повторная проверка формата: верни объект с единственным полем claims.
+Каждый элемент claims должен иметь ровно два поля: text (непустая строка) и ids
+(непустой массив существующих ID из входного блока). Раздели длинное описание на
+самостоятельные короткие предложения, не теряя существенные условия, отрицания,
+числа и единицы измерения. Не сокращай текст обрезанием. Не добавляй ссылок в text.
+Не выдавай пустой список только ради исправления формата."""
+
 def extract_batch(batch,model):
-    # A bad structured response must never be treated as an empty result.
-    # Retry twice, then reduce request size while preserving all evidence IDs.
-    for attempt in range(2):
-        try:return claims_checked(model(SYSTEM,batch),{x["id"] for x in batch})
-        except (ValueError,TypeError,KeyError) as exc:last=exc
+    # Keep the original plan and the base prompt fingerprint stable so
+    # already validated checkpoints remain usable. Correct failed requests
+    # only; stricter JSON schema and retry text are recorded in the report.
+    allowed={x["id"] for x in batch}
+    for attempt in range(2 if len(batch)>1 else 3):
+        try:
+            return claims_checked(model(SYSTEM if attempt==0 else SYSTEM+RETRY_FORMAT,batch),allowed)
+        except (ValueError,TypeError,KeyError) as exc:
+            last=exc
+            # Log diagnostic categories, not medical/generated text.
+            reason=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
+            print(f"Invalid extraction: attempt={attempt+1}, evidence={','.join(sorted(allowed))}, reason={reason[:200]}",flush=True)
     if len(batch)>1:
         middle=len(batch)//2
         return extract_batch(batch[:middle],model)+extract_batch(batch[middle:],model)
-    raise ValueError("Invalid extraction from single evidence item") from last
+    raise ValueError("Invalid extraction from single evidence item after format retries") from last
 
 def draft(a,b, model=infer, checkpoint=None, identity=None, max_new_batches=None, deadline=None):
     changes=differences(a,b)
@@ -414,7 +443,7 @@ def draft(a,b, model=infer, checkpoint=None, identity=None, max_new_batches=None
                 selected=state.select(parts[0],bounded_model)
                 summary,sections=format_summary(selected)
                 break
-            reduced=[c for items in parts for c in state.select(items,bounded_model)]
+            reduced=[c for items in parts for c in state.select(items,bounded_model,min(MAX_SUMMARY_CLAIMS,max(1,len(items)//2)))]
             if len(reduced)>=len(level):
                 raise ValueError("Selection hierarchy did not reduce input; no partial summary")
             level=reduced
@@ -433,7 +462,7 @@ def record(old,new,afile,bfile,dest,model=infer,model_sha=None,checkpoint=None,m
     summary,changes,claims,sections = draft(a,b,model,checkpoint,identity,max_new_batches,deadline)
     result = {"schema":3,"status":"review_required","pair":key,"old_id":old,"new_id":new,
               "old_sha256":ah,"new_sha256":bh,"model":MODEL,"model_sha256":model_sha,
-              "prompt":PROMPT,"generated_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "prompt":PROMPT,"format_policy":FORMAT_POLICY,"generated_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),
               "coverage":{"old":am,"new":bm},"summary":summary,"summary_sections":sections,
               "evidence":[{"id":x["id"],"old_pages":x["before"]["pages"],"new_pages":x["after"]["pages"],
                            "alignment":x["alignment"],
