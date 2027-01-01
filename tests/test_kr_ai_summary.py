@@ -174,4 +174,66 @@ class TestSummary(unittest.TestCase):
             return {"selected":["C2"]}
         self.assertEqual(s.select_batch(items,fake,limit=1),[items[1]])
         self.assertIn("не более 1",seen[0])
+    def test_timeout_splits_independent_evidence(self):
+        calls=[]
+        def fake(prompt,payload):
+            calls.append([c["id"] for c in payload])
+            if len(payload)>1:raise TimeoutError("slow")
+            return {"claims":[{"text":"Изменено","ids":[payload[0]["id"]]}]}
+        result=s.extract_batch([{"id":"D1"},{"id":"D2"}],fake)
+        self.assertEqual(calls,[["D1","D2"],["D1"],["D2"]])
+        self.assertEqual([x["ids"] for x in result],[["D1"],["D2"]])
+
+    def test_timeout_single_item_retries_without_truncating(self):
+        batch=[{"id":"D1","before":{"text":"Условие и отрицание"},"after":{"text":"Условие"}}]
+        calls=[]
+        def fake(prompt,payload):
+            calls.append(payload)
+            if len(calls)<3:raise TimeoutError("slow")
+            return {"claims":[{"text":"Изменено условие","ids":["D1"]}]}
+        self.assertEqual(len(s.extract_batch(batch,fake)),1)
+        self.assertEqual(calls,[batch,batch,batch])
+
+    def test_timeout_exhausted_does_not_invent_report(self):
+        calls=[]
+        def fake(prompt,payload):
+            calls.append(payload)
+            raise TimeoutError("slow")
+        with self.assertRaises(RuntimeError):
+            s.draft([("А",1)],[("Б",1)],fake)
+        self.assertEqual(len(calls),3)
+
+    def test_selection_retries_timeout(self):
+        items=[{"claim_id":f"C{i}","text":"Текст","ids":["D1"]} for i in range(1,8)]
+        calls=[]
+        def fake(prompt,payload):
+            calls.append(payload)
+            if len(calls)<3:raise TimeoutError("slow")
+            return {"selected":["C3"]}
+        self.assertEqual(s.select_batch(items,fake),[items[2]])
+        self.assertEqual(len(calls),3)
+
+    def test_request_deadline_pause_preserves_completed_batch(self):
+        a=[("Старое",1),("Совпадает",2),("Было",3)]
+        b=[("Новое",1),("Совпадает",2),("Стало",3)]
+        changes=s.differences(a,b)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(s,"groups",return_value=[[c] for c in changes]):
+            path=Path(tmp)/"checkpoint.json"
+            clock=[0]
+            def fake(prompt,payload):
+                if payload[0]["id"]=="D2":
+                    clock[0]=1000
+                    raise TimeoutError("slow")
+                return {"claims":[{"text":"Изменено","ids":["D1"]}]}
+            with patch.object(s.time,"monotonic",side_effect=lambda:clock[0]):
+                with self.assertRaises(s.ResumeRequired):
+                    s.draft(a,b,fake,path,{"pdf":"same"},deadline=900)
+            self.assertEqual(list(json.loads(path.read_text())["completed"]),["1"])
+
+    def test_model_timeout_default(self):
+        self.assertEqual(s.MODEL_TIMEOUT_SECONDS,900)
+        with patch.object(s.urllib.request,"urlopen",side_effect=TimeoutError("slow")) as call:
+            with self.assertRaises(TimeoutError):s.infer(s.SYSTEM,[{"id":"D1","before":{}}])
+        self.assertEqual(call.call_args.kwargs["timeout"],900)
+
 if __name__=="__main__": unittest.main()
