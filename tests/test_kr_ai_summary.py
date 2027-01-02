@@ -236,4 +236,40 @@ class TestSummary(unittest.TestCase):
             with self.assertRaises(TimeoutError):s.infer(s.SYSTEM,[{"id":"D1","before":{}}])
         self.assertEqual(call.call_args.kwargs["timeout"],900)
 
+    def test_http_503_is_retryable_but_400_is_not(self):
+        for status,expected in [(503,s.ModelUnavailable),(400,s.urllib.error.HTTPError)]:
+            error=s.urllib.error.HTTPError("http://127.0.0.1",status,"test",{},None)
+            with patch.object(s.urllib.request,"urlopen",side_effect=error):
+                with self.assertRaises(expected):
+                    s.infer(s.SYSTEM,[{"id":"D1","before":{}}])
+
+    def test_service_retry_same_payload(self):
+        calls=[]
+        def fake(prompt,payload):
+            calls.append(payload)
+            if len(calls)<3:raise s.ModelUnavailable("HTTP 503")
+            return {"claims":[{"text":"Изменено","ids":["D1"]}]}
+        with patch.object(s.time,"sleep") as pause:
+            result=s.draft([("А",1)],[("Б",1)],fake)
+        self.assertEqual(len(result[2]),1)
+        self.assertEqual(calls,[calls[0]]*3)
+        self.assertEqual([x.args[0] for x in pause.call_args_list],[10,20])
+
+    def test_service_exhaustion_preserves_checkpoint(self):
+        a=[("Старое",1),("Совпадает",2),("Было",3)]
+        b=[("Новое",1),("Совпадает",2),("Стало",3)]
+        changes=s.differences(a,b)
+        def fake(prompt,payload):
+            if payload[0]["id"]=="D2":raise s.ModelUnavailable("HTTP 503")
+            return {"claims":[{"text":"Изменено","ids":["D1"]}]}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(s,"groups",return_value=[[c] for c in changes]), patch.object(s.time,"sleep"):
+            path=Path(tmp)/"checkpoint.json"
+            with self.assertRaises(s.ResumeRequired):s.draft(a,b,fake,path,{"pdf":"same"})
+            self.assertEqual(list(json.loads(path.read_text())["completed"]),["1"])
+
+    def test_loopback_port_selection(self):
+        with patch.dict(s.os.environ,{"KR_AI_PORT":"8091"}), patch.object(s.urllib.request,"urlopen",side_effect=TimeoutError) as call:
+            with self.assertRaises(TimeoutError):s.infer(s.SYSTEM,[{"id":"D1","before":{}}])
+        self.assertEqual(call.call_args.args[0].full_url,"http://127.0.0.1:8091/v1/chat/completions")
+
 if __name__=="__main__": unittest.main()
