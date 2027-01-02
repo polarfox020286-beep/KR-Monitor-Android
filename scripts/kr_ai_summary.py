@@ -22,7 +22,7 @@ CONTEXT_WORDS = 18
 JOIN_WORDS = 24
 MAX_SUMMARY_CLAIMS = 6
 MAX_CLAIM_CHARS = 3600
-FORMAT_POLICY = "bounded-format-timeout-and-service-retry-v3"
+FORMAT_POLICY = "bounded-format-timeout-service-and-output-retry-v4"
 MODEL_TIMEOUT_SECONDS = 900
 MIN_REQUEST_BUDGET_SECONDS = 120
 MAX_SUMMARY_CHARS = 3800
@@ -178,7 +178,18 @@ def groups(changes):
 class ModelUnavailable(RuntimeError):
     """The loopback inference process is temporarily unavailable."""
 
-def infer(system, payload, tokens=1200, timeout=MODEL_TIMEOUT_SECONDS):
+class OutputLimitReached(ValueError):
+    """The model explicitly reported an incomplete output due to length."""
+
+EXTRACTION_TOKEN_LIMITS=(1200,2400,3600)
+SELECTION_TOKEN_LIMITS=(256,512,1024)
+LENGTH_RETRY = """
+Предыдущий ответ не поместился в лимит. Верни компактный полный JSON.
+Избегай повторов, сохраняй все самостоятельные существенные изменения, их условия,
+отрицания, числа и единицы измерения. Не обрывай утверждения и не заменяй результат пустым списком.
+"""
+
+def infer(system, payload, tokens=None, timeout=MODEL_TIMEOUT_SECONDS):
     extracting = bool(payload and "before" in payload[0])
     if extracting:
         allowed=[x["id"] for x in payload]
@@ -192,7 +203,10 @@ def infer(system, payload, tokens=1200, timeout=MODEL_TIMEOUT_SECONDS):
         schema={"type":"object","properties":{"selected":{"type":"array",
                 "items":{"type":"string","enum":allowed},"minItems":1,
                 "maxItems":MAX_SUMMARY_CLAIMS}},"required":["selected"],"additionalProperties":False}
-        tokens=min(tokens,256)
+    limits=EXTRACTION_TOKEN_LIMITS if extracting else SELECTION_TOKEN_LIMITS
+    tokens=limits[0] if tokens is None else tokens
+    if not 1<=tokens<=limits[-1]:
+        raise ValueError("Invalid generation token budget")
     data = json.dumps({"messages":[{"role":"system","content":system},
                          {"role":"user","content":json.dumps(payload,ensure_ascii=False)}],
                        "temperature":0.0,"max_tokens":tokens,"stream":False,
@@ -219,8 +233,13 @@ def infer(system, payload, tokens=1200, timeout=MODEL_TIMEOUT_SECONDS):
     except (ConnectionRefusedError,ConnectionResetError) as exc:
         raise ModelUnavailable("Local model connection unavailable") from exc
     item = obj["choices"][0]
-    if item.get("finish_reason") != "stop":
-        raise ValueError("Incomplete model response")
+    reason=item.get("finish_reason")
+    if reason=="length":
+        usage=obj.get("usage") or {}
+        print(f"Output length reached: limit={tokens}, prompt_tokens={usage.get('prompt_tokens')}, completion_tokens={usage.get('completion_tokens')}",flush=True)
+        raise OutputLimitReached(f"Output token limit reached ({tokens})")
+    if reason!="stop":
+        raise ValueError(f"Incomplete model response: finish_reason={reason!r}")
     raw = item["message"]["content"].strip()
     try:
         return json.loads(raw)
@@ -414,6 +433,12 @@ def extract_batch(batch,model):
     for attempt in range(2 if len(batch)>1 else 3):
         try:
             return claims_checked(model(SYSTEM if attempt==0 else SYSTEM+RETRY_FORMAT,batch),allowed)
+        except OutputLimitReached as exc:
+            last=exc
+            # The larger budgets were already tried. Preserve all prior
+            # blocks; split only independent evidence, never a matched passage.
+            print(f"Extraction output limit exhausted: evidence={','.join(sorted(allowed))}",flush=True)
+            break
         except TimeoutError as exc:
             last=exc
             print(f"Extraction timeout: attempt={attempt+1}, evidence={','.join(sorted(allowed))}",flush=True)
@@ -438,29 +463,38 @@ def draft(a,b, model=infer, checkpoint=None, identity=None, max_new_batches=None
           f"unmatched_fragments={sum(x['alignment']=='unmatched_fragment' for x in changes)}",flush=True)
     state=Checkpoint(checkpoint,identity,batches)
     def bounded_model(system,payload):
-        # Retry transient service errors without changing the source input or
-        # consuming the independent format/timeout retry budget.
-        for attempt in range(3):
-            remaining=deadline-time.monotonic() if deadline is not None else None
-            if remaining is not None and remaining<MIN_REQUEST_BUDGET_SECONDS:
-                raise ResumeRequired("Insufficient time for next model request; rerun to resume")
-            try:
-                if model is infer:
-                    timeout=MODEL_TIMEOUT_SECONDS if remaining is None else min(MODEL_TIMEOUT_SECONDS,remaining)
-                    return model(system,payload,timeout=timeout)
-                return model(system,payload)
-            except ModelUnavailable as exc:
-                print(f"Local inference unavailable: attempt={attempt+1}, reason={exc}",flush=True)
-                if attempt==2:
-                    raise ResumeRequired("Local model unavailable after three attempts; checkpoint preserved") from exc
-                delay=10*(2**attempt)
-                if deadline is not None and deadline-time.monotonic()<MIN_REQUEST_BUDGET_SECONDS+delay:
-                    raise ResumeRequired("Insufficient time for service retry; rerun to resume") from exc
-                time.sleep(delay)
-            except TimeoutError:
-                if deadline is not None and deadline-time.monotonic()<MIN_REQUEST_BUDGET_SECONDS:
-                    raise ResumeRequired("Time budget exhausted during request; rerun to resume") from None
-                raise
+        # Output budgets grow only when the model explicitly returns length.
+        # Service retries remain independent of length and format recovery.
+        extracting=bool(payload and "before" in payload[0])
+        limits=EXTRACTION_TOKEN_LIMITS if extracting else SELECTION_TOKEN_LIMITS
+        for level,tokens in enumerate(limits):
+            prompt=system if level==0 or not extracting else system+LENGTH_RETRY
+            for attempt in range(3):
+                remaining=deadline-time.monotonic() if deadline is not None else None
+                if remaining is not None and remaining<MIN_REQUEST_BUDGET_SECONDS:
+                    raise ResumeRequired("Insufficient time for next model request; rerun to resume")
+                try:
+                    if model is infer:
+                        request_budget=min(1800,MODEL_TIMEOUT_SECONDS*(level+1))
+                        timeout=request_budget if remaining is None else min(request_budget,remaining)
+                        return model(prompt,payload,tokens=tokens,timeout=timeout)
+                    return model(prompt,payload)
+                except OutputLimitReached:
+                    if level==len(limits)-1:raise
+                    print(f"Retry with larger output budget: {tokens} -> {limits[level+1]}",flush=True)
+                    break
+                except ModelUnavailable as exc:
+                    print(f"Local inference unavailable: attempt={attempt+1}, reason={exc}",flush=True)
+                    if attempt==2:
+                        raise ResumeRequired("Local model unavailable after three attempts; checkpoint preserved") from exc
+                    delay=10*(2**attempt)
+                    if deadline is not None and deadline-time.monotonic()<MIN_REQUEST_BUDGET_SECONDS+delay:
+                        raise ResumeRequired("Insufficient time for service retry; rerun to resume") from exc
+                    time.sleep(delay)
+                except TimeoutError:
+                    if deadline is not None and deadline-time.monotonic()<MIN_REQUEST_BUDGET_SECONDS:
+                        raise ResumeRequired("Time budget exhausted during request; rerun to resume") from None
+                    raise
     claims=[];newly_done=0
     for n,batch in enumerate(batches,1):
         extracted=state.get(n,batch)
