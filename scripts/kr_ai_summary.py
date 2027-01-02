@@ -22,7 +22,7 @@ CONTEXT_WORDS = 18
 JOIN_WORDS = 24
 MAX_SUMMARY_CLAIMS = 6
 MAX_CLAIM_CHARS = 3600
-FORMAT_POLICY = "bounded-format-and-timeout-retry-v2"
+FORMAT_POLICY = "bounded-format-timeout-and-service-retry-v3"
 MODEL_TIMEOUT_SECONDS = 900
 MIN_REQUEST_BUDGET_SECONDS = 120
 MAX_SUMMARY_CHARS = 3800
@@ -175,6 +175,9 @@ def groups(changes):
         batches.append(current)
     return batches
 
+class ModelUnavailable(RuntimeError):
+    """The loopback inference process is temporarily unavailable."""
+
 def infer(system, payload, tokens=1200, timeout=MODEL_TIMEOUT_SECONDS):
     extracting = bool(payload and "before" in payload[0])
     if extracting:
@@ -195,15 +198,26 @@ def infer(system, payload, tokens=1200, timeout=MODEL_TIMEOUT_SECONDS):
                        "temperature":0.0,"max_tokens":tokens,"stream":False,
                        "response_format":{"type":"json_object","schema":schema}},
                       ensure_ascii=False).encode()
-    req = urllib.request.Request("http://127.0.0.1:8089/v1/chat/completions",
+    port=int(os.environ.get("KR_AI_PORT","8089"))
+    if not 1<=port<=65535:
+        raise ValueError("Invalid local inference port")
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions",
                                  data=data, headers={"Content-Type":"application/json"})
     try:
         with urllib.request.urlopen(req,timeout=timeout) as response:
             obj = json.load(response)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (502,503,504):
+            raise ModelUnavailable(f"Local model HTTP {exc.code}") from exc
+        raise
     except urllib.error.URLError as exc:
         if isinstance(exc.reason,TimeoutError):
             raise TimeoutError("Local model response timed out") from exc
+        if isinstance(exc.reason,(ConnectionRefusedError,ConnectionResetError)):
+            raise ModelUnavailable("Local model connection unavailable") from exc
         raise
+    except (ConnectionRefusedError,ConnectionResetError) as exc:
+        raise ModelUnavailable("Local model connection unavailable") from exc
     item = obj["choices"][0]
     if item.get("finish_reason") != "stop":
         raise ValueError("Incomplete model response")
@@ -424,18 +438,29 @@ def draft(a,b, model=infer, checkpoint=None, identity=None, max_new_batches=None
           f"unmatched_fragments={sum(x['alignment']=='unmatched_fragment' for x in changes)}",flush=True)
     state=Checkpoint(checkpoint,identity,batches)
     def bounded_model(system,payload):
-        remaining=deadline-time.monotonic() if deadline is not None else None
-        if remaining is not None and remaining<MIN_REQUEST_BUDGET_SECONDS:
-            raise ResumeRequired("Insufficient time for next model request; rerun to resume")
-        try:
-            if model is infer:
-                timeout=MODEL_TIMEOUT_SECONDS if remaining is None else min(MODEL_TIMEOUT_SECONDS,remaining)
-                return model(system,payload,timeout=timeout)
-            return model(system,payload)
-        except TimeoutError:
-            if deadline is not None and deadline-time.monotonic()<MIN_REQUEST_BUDGET_SECONDS:
-                raise ResumeRequired("Time budget exhausted during request; rerun to resume") from None
-            raise
+        # Retry transient service errors without changing the source input or
+        # consuming the independent format/timeout retry budget.
+        for attempt in range(3):
+            remaining=deadline-time.monotonic() if deadline is not None else None
+            if remaining is not None and remaining<MIN_REQUEST_BUDGET_SECONDS:
+                raise ResumeRequired("Insufficient time for next model request; rerun to resume")
+            try:
+                if model is infer:
+                    timeout=MODEL_TIMEOUT_SECONDS if remaining is None else min(MODEL_TIMEOUT_SECONDS,remaining)
+                    return model(system,payload,timeout=timeout)
+                return model(system,payload)
+            except ModelUnavailable as exc:
+                print(f"Local inference unavailable: attempt={attempt+1}, reason={exc}",flush=True)
+                if attempt==2:
+                    raise ResumeRequired("Local model unavailable after three attempts; checkpoint preserved") from exc
+                delay=10*(2**attempt)
+                if deadline is not None and deadline-time.monotonic()<MIN_REQUEST_BUDGET_SECONDS+delay:
+                    raise ResumeRequired("Insufficient time for service retry; rerun to resume") from exc
+                time.sleep(delay)
+            except TimeoutError:
+                if deadline is not None and deadline-time.monotonic()<MIN_REQUEST_BUDGET_SECONDS:
+                    raise ResumeRequired("Time budget exhausted during request; rerun to resume") from None
+                raise
     claims=[];newly_done=0
     for n,batch in enumerate(batches,1):
         extracted=state.get(n,batch)
