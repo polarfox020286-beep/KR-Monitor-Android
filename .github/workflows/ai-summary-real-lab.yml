@@ -13,7 +13,7 @@ concurrency:
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 225
+    timeout-minutes: 245
     env:
       MODEL_SHA: d9ff5b826f20fbcc2f898f9f2349ac21241579f8fbb79cd32148a333623ba228
       MODEL_URL: https://huggingface.co/yandex/YandexGPT-5-Lite-8B-instruct-GGUF/resolve/main/YandexGPT-5-Lite-8B-instruct-Q4_K_M.gguf
@@ -55,7 +55,7 @@ jobs:
           export LD_LIBRARY_PATH="$(dirname "$LLAMA_SERVER"):${LD_LIBRARY_PATH:-}"
           export KR_AI_PORT=8089
           log="$RUNNER_TEMP/llama.log"
-          "$LLAMA_SERVER" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port "$KR_AI_PORT" --ctx-size 8192 --n-gpu-layers 0 --threads "$(nproc)" --parallel 1 > "$log" 2>&1 &
+          "$LLAMA_SERVER" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port "$KR_AI_PORT" --ctx-size 16384 --n-gpu-layers 0 --threads "$(nproc)" --parallel 1 > "$log" 2>&1 &
           pid=$!
           stop_model() {
             kill "$pid" 2>/dev/null || true
@@ -102,7 +102,7 @@ jobs:
           if p.exists():
               try:
                   state=json.loads(p.read_text())
-                  ready=state.get("status")=="incomplete" and state.get("total_batches")==51 and all(str(i) in state.get("completed",{}) for i in range(1,36))
+                  ready=state.get("status")=="incomplete" and state.get("total_batches")==51 and all(str(i) in state.get("completed",{}) for i in range(1,41))
               except (ValueError,TypeError):
                   pass
           with open(os.environ["GITHUB_OUTPUT"],"a") as out:
@@ -113,7 +113,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ai-lab-checkpoint-review-only-1
-          run-id: 53146847663
+          run-id: 53278256643
           github-token: ${{ github.token }}
           path: ai-checkpoint-fallback
       - name: Require existing progress before resuming
@@ -129,7 +129,7 @@ jobs:
               shutil.copyfile(fallback,p)
           state=json.loads(p.read_text())
           assert state.get("status")=="incomplete" and state.get("total_batches")==51
-          assert all(str(i) in state.get("completed",{}) for i in range(1,36))
+          assert all(str(i) in state.get("completed",{}) for i in range(1,41))
           print("Checkpoint restored:",len(state["completed"]),"of",state["total_batches"])
           PY
       - name: Fetch observed historical PDF pair (read only)
@@ -145,7 +145,7 @@ jobs:
           export LD_LIBRARY_PATH="$(dirname "$LLAMA_SERVER"):${LD_LIBRARY_PATH:-}"
           export KR_AI_PORT=8090
           log="$RUNNER_TEMP/llama-real-stage1.log"
-          "$LLAMA_SERVER" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port "$KR_AI_PORT" --ctx-size 8192 --n-gpu-layers 0 --threads "$(nproc)" --parallel 1 > "$log" 2>&1 &
+          "$LLAMA_SERVER" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port "$KR_AI_PORT" --ctx-size 16384 --n-gpu-layers 0 --threads "$(nproc)" --parallel 1 > "$log" 2>&1 &
           pid=$!
           stop_model() {
             kill "$pid" 2>/dev/null || true
@@ -172,7 +172,7 @@ jobs:
           kill -0 "$pid" || { tail -80 "$log"; exit 1; }
           curl -fsS --max-time 3 "http://127.0.0.1:$KR_AI_PORT/health"
           echo "Local model ready on port $KR_AI_PORT (pid $pid)"
-          if python scripts/kr_ai_summary.py --old-id 763_2 --new-id 763_3 --old-pdf "$RUNNER_TEMP/real-pair/old.pdf" --new-pdf "$RUNNER_TEMP/real-pair/new.pdf" --model-sha "$MODEL_SHA" --output ai-real-review --checkpoint ai-checkpoint/state.json --max-new-batches 5 --time-budget-seconds 1800; then
+          if python scripts/kr_ai_summary.py --old-id 763_2 --new-id 763_3 --old-pdf "$RUNNER_TEMP/real-pair/old.pdf" --new-pdf "$RUNNER_TEMP/real-pair/new.pdf" --model-sha "$MODEL_SHA" --output ai-real-review --checkpoint ai-checkpoint/state.json --max-new-batches 5 --time-budget-seconds 2700; then
             echo "complete=true" >> "$GITHUB_OUTPUT"
           else
             code=$?
@@ -192,7 +192,7 @@ jobs:
           export LD_LIBRARY_PATH="$(dirname "$LLAMA_SERVER"):${LD_LIBRARY_PATH:-}"
           export KR_AI_PORT=8091
           log="$RUNNER_TEMP/llama-real-stage2.log"
-          "$LLAMA_SERVER" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port "$KR_AI_PORT" --ctx-size 8192 --n-gpu-layers 0 --threads "$(nproc)" --parallel 1 > "$log" 2>&1 &
+          "$LLAMA_SERVER" --model "$RUNNER_TEMP/model.gguf" --host 127.0.0.1 --port "$KR_AI_PORT" --ctx-size 16384 --n-gpu-layers 0 --threads "$(nproc)" --parallel 1 > "$log" 2>&1 &
           pid=$!
           stop_model() {
             kill "$pid" 2>/dev/null || true
