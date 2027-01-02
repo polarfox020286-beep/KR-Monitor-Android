@@ -272,4 +272,49 @@ class TestSummary(unittest.TestCase):
             with self.assertRaises(TimeoutError):s.infer(s.SYSTEM,[{"id":"D1","before":{}}])
         self.assertEqual(call.call_args.args[0].full_url,"http://127.0.0.1:8091/v1/chat/completions")
 
+    def test_explicit_length_response_increases_budget(self):
+        import io
+        calls=[]
+        def fake_http(req,timeout):
+            data=json.loads(req.data)
+            calls.append((data["max_tokens"],timeout,data["messages"]))
+            if len(calls)<3:
+                answer={"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}
+            else:
+                answer={"choices":[{"finish_reason":"stop","message":{"content":json.dumps({"claims":[{"text":"Изменено","ids":["D1"]}]})}}]}
+            return io.BytesIO(json.dumps(answer).encode())
+        with patch.object(s.urllib.request,"urlopen",side_effect=fake_http):
+            result=s.draft([("А",1)],[("Б",1)],s.infer)
+        self.assertEqual(len(result[2]),1)
+        self.assertEqual([x[0] for x in calls],[1200,2400,3600])
+        self.assertEqual([x[1] for x in calls],[900,1800,1800])
+        self.assertEqual([x[2][1]["content"] for x in calls],[calls[0][2][1]["content"]]*3)
+        self.assertIn(s.LENGTH_RETRY,calls[1][2][0]["content"])
+
+    def test_exhausted_length_never_uses_partial_response(self):
+        import io
+        calls=[]
+        def fake_http(req,timeout):
+            calls.append(json.loads(req.data)["max_tokens"])
+            answer={"choices":[{"finish_reason":"length","message":{"content":json.dumps({"claims":[{"text":"Неполный ответ","ids":["D1"]}]})}}]}
+            return io.BytesIO(json.dumps(answer).encode())
+        with patch.object(s.urllib.request,"urlopen",side_effect=fake_http):
+            with self.assertRaises(RuntimeError):s.draft([("А",1)],[("Б",1)],s.infer)
+        self.assertEqual(calls,[1200,2400,3600])
+
+    def test_selection_token_budgets_are_distinct(self):
+        import io
+        payload=[{"claim_id":"C1","text":"А","ids":["D1"]}]
+        response={"choices":[{"finish_reason":"stop","message":{"content":json.dumps({"selected":["C1"]})}}]}
+        with patch.object(s.urllib.request,"urlopen",return_value=io.BytesIO(json.dumps(response).encode())) as call:
+            self.assertEqual(s.infer(s.SELECTION,payload,tokens=512),{"selected":["C1"]})
+        self.assertEqual(json.loads(call.call_args.args[0].data)["max_tokens"],512)
+
+    def test_unknown_finish_reason_not_treated_as_length(self):
+        import io
+        with patch.object(s.urllib.request,"urlopen",return_value=io.BytesIO(b'{"choices":[{"finish_reason":"error","message":{"content":"partial"}}]}')):
+            with self.assertRaisesRegex(ValueError,"finish_reason='error'") as caught:
+                s.infer(s.SYSTEM,[{"id":"D1","before":{}}])
+        self.assertNotIsInstance(caught.exception,s.OutputLimitReached)
+
 if __name__=="__main__": unittest.main()
