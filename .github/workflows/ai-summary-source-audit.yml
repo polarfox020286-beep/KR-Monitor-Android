@@ -1,0 +1,86 @@
+name: AI summary source audit
+on:
+  push:
+    branches: [v1.7-ai-summary-lab]
+    paths: ['.github/workflows/ai-summary-source-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch prior review draft
+        uses: actions/download-artifact@v4
+        with:
+          name: ai-lab-real-review-not-for-publication
+          run-id: 53285145013
+          github-token: ${{ github.token }}
+          path: audit-report
+      - name: Fetch exact archived public source PDFs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y poppler-utils
+          mkdir -p audit-source
+          python scripts/kr_revision_fetch.py 763_2 audit-source/763_2.pdf --archive-only
+          python scripts/kr_revision_fetch.py 763_3 audit-source/763_3.pdf --archive-only
+          echo "f1d5370d4bdc9d34483c33b6981ec8821173cad044d5c23273b168e4dc9b5dc3  audit-source/763_2.pdf" | sha256sum -c -
+          echo "d6d85c0cb39a70bb6983c90ac1475eeb20a0b55f0c2ed527902eb006c598062b  audit-source/763_3.pdf" | sha256sum -c -
+      - name: Rebuild evidence and validate structural consistency
+        run: |
+          PYTHONPATH=scripts python - <<'PY'
+          import json, pathlib
+          import kr_ai_summary as s
+          root=pathlib.Path("audit-source")
+          report=json.loads(next(pathlib.Path("audit-report").glob("*.json")).read_text())
+          assert report["status"]=="review_required"
+          assert report["old_sha256"]==s.sha(root/"763_2.pdf")
+          assert report["new_sha256"]==s.sha(root/"763_3.pdf")
+          old,om=s.extract(root/"763_2.pdf")
+          new,nm=s.extract(root/"763_3.pdf")
+          assert report["coverage"]=={"old":om,"new":nm}
+          diffs=s.differences(old,new)
+          assert len(diffs)==len(report["evidence"])==123
+          by={d["id"]:d for d in diffs}
+          for e in report["evidence"]:
+              d=by[e["id"]]
+              assert d["alignment"]==e["alignment"]
+              for prefix,side in (("old","before"),("new","after")):
+                  assert e[prefix+"_pages"]==d[side]["pages"]
+                  assert e[prefix+"_token_range"]==d[side].get("token_range")
+                  assert e[prefix+"_changed_token_range"]==d[side].get("changed_token_range")
+          claims={c["claim_id"]:c for c in report["claims"]}
+          assert len(claims)==len(report["claims"])
+          for c in claims.values():
+              assert c["ids"] and set(c["ids"])<=set(by)
+          for c in report["summary_sections"]:
+              original=claims[c["claim_id"]]
+              assert original["ids"]==c["ids"]
+              assert c["text"]==original["text"] or c["text"]==original["text"]+"."
+          selected=[dict(c,evidence=[by[i] for i in c["ids"]]) for c in report["summary_sections"]]
+          # Source texts retain page anchors and are for review, not medical publication.
+          for name,lines in (("763_2",old),("763_3",new)):
+              (root/(name+"-text.json")).write_text(json.dumps(lines,ensure_ascii=False),encoding="utf-8")
+          (root/"evidence.json").write_text(json.dumps(diffs,ensure_ascii=False,indent=2),encoding="utf-8")
+          (root/"selected-review.json").write_text(json.dumps(selected,ensure_ascii=False,indent=2),encoding="utf-8")
+          print("Structural audit: 123 source references verified against exact PDF extraction.")
+          print("Selected claims:",len(selected))
+          print("Selected claims with unmatched evidence:",sum(any(e["alignment"]=="unmatched_fragment" for e in c["evidence"]) for c in selected))
+          print("Coverage:",json.dumps(report["coverage"]))
+          print("Clinical correctness NOT certified; human review required.")
+          PY
+      - name: Save review-only source evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-lab-source-audit-review-only
+          path: audit-source/
+          retention-days: 7
+          if-no-files-found: error
